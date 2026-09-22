@@ -1,0 +1,181 @@
+"""
+Main os-ken (Ryu) SDN controller application for Self-Healing Zero-Trust Network.
+"""
+
+import logging
+import sys
+from pathlib import Path
+
+# Setup simple logging before importing project modules
+logging.basicConfig(
+    level=logging.INFO,
+    format='%(asctime)s | %(name)-25s | %(levelname)-8s | %(message)s',
+    stream=sys.stdout
+)
+
+# Add project root to path so we can import config
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent))
+
+from os_ken.base import app_manager
+from os_ken.controller import ofp_event
+from os_ken.controller.handler import CONFIG_DISPATCHER, MAIN_DISPATCHER, DEAD_DISPATCHER
+from os_ken.controller.handler import set_ev_cls
+from os_ken.ofproto import ofproto_v1_3
+from os_ken.lib.packet import packet
+from os_ken.lib.packet import ethernet
+from os_ken.lib.packet import ether_types
+from os_ken.lib.packet import ipv4
+from os_ken.lib.packet import tcp
+from os_ken.lib.packet import udp
+from os_ken.lib.packet import in_proto
+
+from config.config import load_config
+from sdn.controller.flow_manager import FlowManager
+from sdn.controller.stats_monitor import StatsMonitor
+
+
+class ZeroTrustController(app_manager.OSKenApp):
+    OFP_VERSIONS = [ofproto_v1_3.OFP_VERSION]
+
+    def __init__(self, *args, **kwargs):
+        super(ZeroTrustController, self).__init__(*args, **kwargs)
+        
+        self.logger = logging.getLogger('controller')
+        self.logger.setLevel(logging.INFO)
+        
+        # Load configuration
+        try:
+            self.config = load_config()
+            self.logger.info("Configuration loaded successfully.")
+        except Exception as e:
+            self.logger.error(f"Failed to load configuration: {e}")
+            self.config = {}
+
+        # Get settings
+        self.stats_interval = self.config.get('sdn', {}).get('monitoring', {}).get('stats_interval', 5)
+        self.healing_priority = self.config.get('security', {}).get('self_healing', {}).get('priority', 10)
+        
+        self.mac_to_port = {}
+        
+        # Initialize StatsMonitor
+        self.stats_monitor = StatsMonitor(
+            self,
+            interval=self.stats_interval,
+            healing_priority=self.healing_priority
+        )
+        self.logger.info(f"SDN Controller initialized. Stats interval: {self.stats_interval}s")
+
+    @set_ev_cls(ofp_event.EventOFPStateChange, [MAIN_DISPATCHER, DEAD_DISPATCHER])
+    def _state_change_handler(self, ev):
+        datapath = ev.datapath
+        if ev.state == MAIN_DISPATCHER:
+            self.logger.info(f"[CONTROLLER] Switch connected: dpid={datapath.id}")
+            self.stats_monitor.register_datapath(datapath)
+        elif ev.state == DEAD_DISPATCHER:
+            if datapath.id is None:
+                return
+            if datapath.id in self.stats_monitor.datapaths:
+                self.logger.info(f"[CONTROLLER] Switch disconnected: dpid={datapath.id}")
+                self.stats_monitor.unregister_datapath(datapath)
+
+    @set_ev_cls(ofp_event.EventOFPSwitchFeatures, CONFIG_DISPATCHER)
+    def switch_features_handler(self, ev):
+        datapath = ev.msg.datapath
+        ofproto = datapath.ofproto
+        parser = datapath.ofproto_parser
+        
+        self.logger.info(f"[CONTROLLER] Switch features received: dpid={datapath.id}")
+
+        # Install table-miss flow entry
+        # We specify NO buffer, empty match, and action to send to controller
+        match = parser.OFPMatch()
+        actions = [parser.OFPActionOutput(ofproto.OFPP_CONTROLLER,
+                                          ofproto.OFPCML_NO_BUFFER)]
+        
+        flow_mgr = FlowManager(datapath)
+        flow_mgr.add_flow(priority=0, match=match, actions=actions)
+        self.logger.info(f"[FLOW] Installing forwarding flow priority=0 (table-miss) on dpid={datapath.id}")
+
+    @set_ev_cls(ofp_event.EventOFPPacketIn, MAIN_DISPATCHER)
+    def _packet_in_handler(self, ev):
+        # If you hit this you might want to increase the "miss_send_length" of your switch
+        msg = ev.msg
+        datapath = msg.datapath
+        ofproto = datapath.ofproto
+        parser = datapath.ofproto_parser
+        in_port = msg.match['in_port']
+
+        pkt = packet.Packet(msg.data)
+        eth = pkt.get_protocols(ethernet.ethernet)[0]
+
+        if eth.ethertype == ether_types.ETH_TYPE_LLDP:
+            # ignore lldp packet
+            return
+
+        dst = eth.dst
+        src = eth.src
+
+        dpid = datapath.id
+        self.mac_to_port.setdefault(dpid, {})
+
+        # Learn the MAC address to avoid FLOOD next time.
+        if src not in self.mac_to_port[dpid]:
+            self.logger.info(f"[FLOW] Learned MAC {src} on port {in_port}")
+            self.mac_to_port[dpid][src] = in_port
+
+        if dst in self.mac_to_port[dpid]:
+            out_port = self.mac_to_port[dpid][dst]
+        else:
+            out_port = ofproto.OFPP_FLOOD
+
+        actions = [parser.OFPActionOutput(out_port)]
+
+        # Install a flow to avoid packet_in next time
+        if out_port != ofproto.OFPP_FLOOD:
+            match_kwargs = {
+                'in_port': in_port,
+                'eth_dst': dst,
+                'eth_src': src,
+                'eth_type': eth.ethertype
+            }
+            
+            # Add fine-grained L3/L4 matching for stats collection
+            ip_pkt = pkt.get_protocol(ipv4.ipv4)
+            if ip_pkt:
+                match_kwargs['ipv4_src'] = ip_pkt.src
+                match_kwargs['ipv4_dst'] = ip_pkt.dst
+                match_kwargs['ip_proto'] = ip_pkt.proto
+                
+                tcp_pkt = pkt.get_protocol(tcp.tcp)
+                udp_pkt = pkt.get_protocol(udp.udp)
+                
+                if tcp_pkt:
+                    match_kwargs['tcp_src'] = tcp_pkt.src_port
+                    match_kwargs['tcp_dst'] = tcp_pkt.dst_port
+                elif udp_pkt:
+                    match_kwargs['udp_src'] = udp_pkt.src_port
+                    match_kwargs['udp_dst'] = udp_pkt.dst_port
+            
+            match = parser.OFPMatch(**match_kwargs)
+            flow_mgr = FlowManager(datapath)
+            
+            # verify if we have a valid buffer_id, if yes avoid to send both
+            # flow_mod & packet_out
+            self.logger.info(f"[FLOW] Installing forwarding flow for {match_kwargs}")
+            if msg.buffer_id != ofproto.OFP_NO_BUFFER:
+                flow_mgr.add_flow(priority=1, match=match, actions=actions, buffer_id=msg.buffer_id)
+                return
+            else:
+                flow_mgr.add_flow(priority=1, match=match, actions=actions)
+
+        data = None
+        if msg.buffer_id == ofproto.OFP_NO_BUFFER:
+            data = msg.data
+
+        out = parser.OFPPacketOut(datapath=datapath, buffer_id=msg.buffer_id,
+                                  in_port=in_port, actions=actions, data=data)
+        datapath.send_msg(out)
+
+    @set_ev_cls(ofp_event.EventOFPFlowStatsReply, MAIN_DISPATCHER)
+    def _flow_stats_reply_handler(self, ev):
+        self.stats_monitor.handle_flow_stats_reply(ev)

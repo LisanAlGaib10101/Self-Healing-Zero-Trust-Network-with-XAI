@@ -1,0 +1,39 @@
+{
+    "features": [
+        "Protocol",
+        "Flow Duration",
+        "Tot Fwd Pkts",
+        "TotLen Fwd Pkts",
+        "Flow Byts/s",
+        "Flow Pkts/s",
+        "Fwd Pkt Len Mean"
+    ],
+    "label_mapping": {
+        "0": "Normal",
+        "1": "DDoS",
+        "2": "Probe",
+        "3": "DoS",
+        "4": "Brute Force",
+        "5": "Web Attack",
+        "6": "Botnet",
+        "7": "U2R / Exploitation"
+    },
+    "metrics": {
+        "baseline": {
+            "accuracy": 0.9827983819137273,
+            "precision": 0.9836706129352073,
+            "recall": 0.989731252200446,
+            "f1": 0.9866916259615666,
+            "false_positives": 280,
+            "false_negatives": 175
+        },
+        "neural_network": {
+            "accuracy": 0.9365241389739518,
+            "precision": 0.9218981710331191,
+            "recall": 0.9849196103743693,
+            "f1": 0.9523674430480298,
+            "false_positives": 1422,
+            "false_negatives": 257
+        }
+    }
+}

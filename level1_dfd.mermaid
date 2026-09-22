@@ -1,0 +1,45 @@
+flowchart TB
+
+    %% External Entities
+    DU(["Device / User"])
+    NA(["Network Administrator"])
+    NET(["Network / SDN Infrastructure"])
+
+    %% Processes
+    P1(["1.0\nAuthenticate Device\n(Zero-Trust)"])
+    P2(["2.0\nMonitor & Collect\nTraffic"])
+    P3(["3.0\nDetect Intrusion\n(AI / IDS)"])
+    P4(["4.0\nGenerate Explanation\n(SHAP / XAI)"])
+    P5(["5.0\nSelf-Healing\nDecision & Action"])
+    P6(["6.0\nLog & Report\n(Dashboard)"])
+
+    %% Data Stores
+    D1[("D1  Zero-Trust Policy /\nCredential Store")]
+    D2[("D2  Traffic Flow\nData Store")]
+    D3[("D3  Trained IDS\nModel Store")]
+    D4[("D4  Logs & Attack\nHistory DB")]
+
+    %% Flows
+    DU -- "Authentication Request" --> P1
+    P1 <-- "Policy / Credential Lookup" --> D1
+    P1 -- "Access Decision" --> DU
+    P1 -- "Verified Traffic" --> P2
+
+    NET -- "Raw Traffic & Flow Stats" --> P2
+    P2 -- "Store Flow Data" --> D2
+    P2 -- "Preprocessed Features" --> P3
+
+    P3 <-- "Model Load" --> D3
+    P3 -- "Prediction: Normal or Attack" --> P4
+    P3 -. "Prediction: Attack only" .-> P5
+
+    P4 -- "Explanation + Confidence" --> P5
+    P4 -- "Explanation + Confidence" --> P6
+
+    P5 -- "Flow Rules: Block / Isolate / Reroute" --> NET
+    P5 -- "Healing Action Record" --> P6
+
+    P6 <-- "Read / Write History" --> D4
+    P6 -- "Alerts, Explanations, Network Status" --> NA
+
+    NA -- "Zero-Trust Policy Updates" --> D1

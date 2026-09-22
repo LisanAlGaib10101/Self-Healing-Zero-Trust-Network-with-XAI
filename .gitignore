@@ -1,0 +1,82 @@
+# =============================================================================
+# Self-Healing Zero-Trust Network — .gitignore
+# =============================================================================
+
+# ---------- Python ----------
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+*.egg
+*.egg-info/
+dist/
+build/
+*.whl
+
+# ---------- Virtual Environment ----------
+venv/
+.venv/
+env/
+.env
+
+# ---------- IDE ----------
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+.project
+.classpath
+.settings/
+
+# ---------- OS ----------
+.DS_Store
+Thumbs.db
+Desktop.ini
+ehthumbs.db
+
+# ---------- Jupyter ----------
+.ipynb_checkpoints/
+*.ipynb
+
+# ---------- Model Artifacts ----------
+ai/models/*.h5
+ai/models/*.keras
+ai/models/*.pkl
+ai/models/*.joblib
+ai/models/*.onnx
+!ai/models/__init__.py
+!ai/models/.gitkeep
+
+# ---------- Data (large files) ----------
+ai/data/*.csv
+ai/data/*.parquet
+ai/data/*.json
+!ai/data/__init__.py
+!ai/data/.gitkeep
+
+# ---------- SQLite ----------
+*.db
+*.sqlite
+*.sqlite3
+
+# ---------- Logs ----------
+logs/
+*.log
+
+# ---------- Node.js (frontend) ----------
+node_modules/
+frontend/dist/
+frontend/build/
+frontend/.env
+frontend/.env.local
+
+# ---------- Environment Files ----------
+.env
+.env.local
+.env.production
+
+# ---------- Misc ----------
+*.bak
+*.tmp
+*.temp
