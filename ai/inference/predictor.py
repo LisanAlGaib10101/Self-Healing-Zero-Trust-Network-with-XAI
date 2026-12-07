@@ -32,23 +32,12 @@ class IntrusionPredictor:
         """
         Takes a single network flow record, applies preprocessing, and runs inference.
         """
-        # Convert live duration from seconds to microseconds to match training data
-        duration_us = record.duration_sec * 1000000.0
+        # Use canonical model feature extraction (Phase 1)
+        X_df, feature_vector = record.to_model_features()
         
-        # We must extract EXACTLY the 7 features in the EXACT order trained:
-        # ['Protocol', 'Flow Duration', 'Tot Fwd Pkts', 'TotLen Fwd Pkts', 'Flow Byts/s', 'Flow Pkts/s', 'Fwd Pkt Len Mean']
-        feature_vector = [
-            float(record.ip_proto if record.ip_proto else 0),
-            float(duration_us),
-            float(record.packet_count),
-            float(record.byte_count),
-            float(record.byte_rate),
-            float(record.packet_rate),
-            float(record.avg_packet_size)
-        ]
-        
-        # Reshape to (1, 7) for inference
-        X_raw = np.array(feature_vector).reshape(1, -1)
+        # The preprocessor handles the DataFrame or we can use the numpy array
+        # X_df is shape (1, 7)
+        X_raw = X_df.values
         
         # Preprocess
         X_scaled = self.preprocessor.transform(X_raw)

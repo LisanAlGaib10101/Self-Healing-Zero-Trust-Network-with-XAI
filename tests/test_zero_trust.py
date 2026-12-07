@@ -82,7 +82,8 @@ class TestZeroTrustEngine(unittest.TestCase):
     def test_score_normalization_and_thresholds(self, mock_load, mock_explainer_cls):
         # Force weights that don't sum to 1 to test normalization
         mock_load.return_value = {
-            'security': {'zero_trust': {'weights': {'ai': 60, 'context': 10, 'historical': 30}}}
+            'security': {'zero_trust': {'weights': {'ai': 60, 'context': 10, 'historical': 30},
+                                        'block_confirmations': 1}}
         }
         
         mock_explainer = MagicMock()

@@ -134,5 +134,23 @@ class TestSelfHealingEngine(unittest.TestCase):
         action2 = self.engine.mitigate(self.mock_datapath, dec, rec)
         self.assertEqual(action2.status, "APPLIED")
 
+    @patch('security.self_healing.engine.SelfHealingEngine._load_config')
+    def test_config_loading(self, mock_load):
+        # Mock the config dict to simulate config.yaml structure
+        mock_load.return_value = {
+            'security': {
+                'self_healing': {
+                    'enabled': False,
+                    'priority': 99,
+                    'hard_timeout_seconds': 120
+                }
+            }
+        }
+        
+        engine = SelfHealingEngine()
+        self.assertFalse(engine.enabled)
+        self.assertEqual(engine.priority, 99)
+        self.assertEqual(engine.hard_timeout, 120)
+
 if __name__ == '__main__':
     unittest.main()

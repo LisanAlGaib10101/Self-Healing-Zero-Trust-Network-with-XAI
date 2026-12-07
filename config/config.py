@@ -56,7 +56,35 @@ def load_config(config_path: str | None = None) -> dict:
     # Apply environment variable overrides
     _apply_env_overrides(config)
 
+    # Validate configuration sections
+    _validate_config(config)
+
     return config
+
+
+def _validate_config(config: dict) -> None:
+    """Validate configuration sections such as stats and flow."""
+    if "stats" in config and config["stats"] is not None:
+        stats = config["stats"]
+        if not isinstance(stats, dict):
+            raise ValueError(f"stats section must be a dictionary, got {type(stats).__name__}")
+        if "max_flows_per_poll" in stats:
+            val = stats["max_flows_per_poll"]
+            if isinstance(val, bool) or not isinstance(val, int) or val <= 0:
+                raise ValueError(f"stats.max_flows_per_poll must be an integer > 0, got {val!r}")
+        if "yield_every" in stats:
+            val = stats["yield_every"]
+            if isinstance(val, bool) or not isinstance(val, int) or val <= 0:
+                raise ValueError(f"stats.yield_every must be an integer > 0, got {val!r}")
+
+    if "flow" in config and config["flow"] is not None:
+        flow = config["flow"]
+        if not isinstance(flow, dict):
+            raise ValueError(f"flow section must be a dictionary, got {type(flow).__name__}")
+        if "idle_timeout_seconds" in flow:
+            val = flow["idle_timeout_seconds"]
+            if isinstance(val, bool) or not isinstance(val, int) or val < 0:
+                raise ValueError(f"flow.idle_timeout_seconds must be an integer >= 0, got {val!r}")
 
 
 def _apply_env_overrides(config: dict, prefix: str = "PROJECT") -> None:

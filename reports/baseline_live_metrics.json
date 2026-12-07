@@ -1,0 +1,358 @@
+{
+  "dataset_file": "data/live_dataset.csv",
+  "total_records": 12683,
+  "threshold": 0.5,
+  "test_records": 4119,
+  "train_records": 8564,
+  "test_split": {
+    "total_rows": 4119,
+    "threshold": 0.5,
+    "confusion_matrix": {
+      "tp": 221,
+      "fp": 87,
+      "tn": 97,
+      "fn": 3714,
+      "matrix": [
+        [
+          97,
+          87
+        ],
+        [
+          3714,
+          221
+        ]
+      ]
+    },
+    "accuracy": 0.0772,
+    "balanced_accuracy": 0.2917,
+    "precision": 0.7175,
+    "recall": 0.0562,
+    "f1": 0.1042,
+    "false_positive_rate": 0.4728,
+    "false_negative_rate": 0.9438,
+    "true_negative_rate": 0.5272,
+    "mean_attack_prob": 0.387,
+    "per_class_rates": {
+      "benign": {
+        "total": 184,
+        "correct": 97,
+        "accuracy": 0.5272,
+        "false_positive_rate": 0.4728
+      },
+      "attack": {
+        "total": 3935,
+        "correct": 221,
+        "accuracy": 0.0562,
+        "false_negative_rate": 0.9438
+      }
+    },
+    "per_scenario": {
+      "http_curl": {
+        "label": "benign",
+        "count": 27,
+        "fp": 9,
+        "tn": 18,
+        "false_positive_rate": 0.3333,
+        "mean_attack_prob": 0.3055
+      },
+      "tcp_bulk_iperf3": {
+        "label": "benign",
+        "count": 20,
+        "fp": 0,
+        "tn": 20,
+        "false_positive_rate": 0.0,
+        "mean_attack_prob": 0.0559
+      },
+      "tcp_small_nc": {
+        "label": "benign",
+        "count": 45,
+        "fp": 45,
+        "tn": 0,
+        "false_positive_rate": 1.0,
+        "mean_attack_prob": 0.7647
+      },
+      "tcp_syn_flood_fixed": {
+        "label": "attack",
+        "count": 6,
+        "tp": 0,
+        "fn": 6,
+        "recall": 0.0,
+        "mean_attack_prob": 0.1985
+      },
+      "tcp_syn_flood_random": {
+        "label": "attack",
+        "count": 2049,
+        "tp": 2,
+        "fn": 2047,
+        "recall": 0.001,
+        "mean_attack_prob": 0.3951
+      },
+      "tcp_varied_nc": {
+        "label": "benign",
+        "count": 43,
+        "fp": 31,
+        "tn": 12,
+        "false_positive_rate": 0.7209,
+        "mean_attack_prob": 0.5163
+      },
+      "udp_flood": {
+        "label": "attack",
+        "count": 1880,
+        "tp": 219,
+        "fn": 1661,
+        "recall": 0.1165,
+        "mean_attack_prob": 0.374
+      },
+      "udp_iperf3": {
+        "label": "benign",
+        "count": 13,
+        "fp": 0,
+        "tn": 13,
+        "false_positive_rate": 0.0,
+        "mean_attack_prob": 0.2355
+      },
+      "udp_small_nc": {
+        "label": "benign",
+        "count": 36,
+        "fp": 2,
+        "tn": 34,
+        "false_positive_rate": 0.0556,
+        "mean_attack_prob": 0.3126
+      }
+    }
+  },
+  "all_runs": {
+    "total_rows": 12683,
+    "threshold": 0.5,
+    "confusion_matrix": {
+      "tp": 566,
+      "fp": 274,
+      "tn": 303,
+      "fn": 11540,
+      "matrix": [
+        [
+          303,
+          274
+        ],
+        [
+          11540,
+          566
+        ]
+      ]
+    },
+    "accuracy": 0.0685,
+    "balanced_accuracy": 0.2859,
+    "precision": 0.6738,
+    "recall": 0.0468,
+    "f1": 0.0874,
+    "false_positive_rate": 0.4749,
+    "false_negative_rate": 0.9532,
+    "true_negative_rate": 0.5251,
+    "mean_attack_prob": 0.389,
+    "per_class_rates": {
+      "benign": {
+        "total": 577,
+        "correct": 303,
+        "accuracy": 0.5251,
+        "false_positive_rate": 0.4749
+      },
+      "attack": {
+        "total": 12106,
+        "correct": 566,
+        "accuracy": 0.0468,
+        "false_negative_rate": 0.9532
+      }
+    },
+    "per_scenario": {
+      "http_curl": {
+        "label": "benign",
+        "count": 81,
+        "fp": 27,
+        "tn": 54,
+        "false_positive_rate": 0.3333,
+        "mean_attack_prob": 0.3078
+      },
+      "tcp_bulk_iperf3": {
+        "label": "benign",
+        "count": 70,
+        "fp": 0,
+        "tn": 70,
+        "false_positive_rate": 0.0,
+        "mean_attack_prob": 0.0617
+      },
+      "tcp_small_nc": {
+        "label": "benign",
+        "count": 135,
+        "fp": 135,
+        "tn": 0,
+        "false_positive_rate": 1.0,
+        "mean_attack_prob": 0.7626
+      },
+      "tcp_syn_flood_fixed": {
+        "label": "attack",
+        "count": 18,
+        "tp": 0,
+        "fn": 18,
+        "recall": 0.0,
+        "mean_attack_prob": 0.2055
+      },
+      "tcp_syn_flood_random": {
+        "label": "attack",
+        "count": 6254,
+        "tp": 2,
+        "fn": 6252,
+        "recall": 0.0003,
+        "mean_attack_prob": 0.3972
+      },
+      "tcp_varied_nc": {
+        "label": "benign",
+        "count": 130,
+        "fp": 92,
+        "tn": 38,
+        "false_positive_rate": 0.7077,
+        "mean_attack_prob": 0.5076
+      },
+      "udp_flood": {
+        "label": "attack",
+        "count": 5834,
+        "tp": 564,
+        "fn": 5270,
+        "recall": 0.0967,
+        "mean_attack_prob": 0.3769
+      },
+      "udp_iperf3": {
+        "label": "benign",
+        "count": 53,
+        "fp": 0,
+        "tn": 53,
+        "false_positive_rate": 0.0,
+        "mean_attack_prob": 0.2444
+      },
+      "udp_small_nc": {
+        "label": "benign",
+        "count": 108,
+        "fp": 20,
+        "tn": 88,
+        "false_positive_rate": 0.1852,
+        "mean_attack_prob": 0.3308
+      }
+    }
+  },
+  "train_split": {
+    "total_rows": 8564,
+    "threshold": 0.5,
+    "confusion_matrix": {
+      "tp": 345,
+      "fp": 187,
+      "tn": 206,
+      "fn": 7826,
+      "matrix": [
+        [
+          206,
+          187
+        ],
+        [
+          7826,
+          345
+        ]
+      ]
+    },
+    "accuracy": 0.0643,
+    "balanced_accuracy": 0.2832,
+    "precision": 0.6485,
+    "recall": 0.0422,
+    "f1": 0.0793,
+    "false_positive_rate": 0.4758,
+    "false_negative_rate": 0.9578,
+    "true_negative_rate": 0.5242,
+    "mean_attack_prob": 0.3899,
+    "per_class_rates": {
+      "benign": {
+        "total": 393,
+        "correct": 206,
+        "accuracy": 0.5242,
+        "false_positive_rate": 0.4758
+      },
+      "attack": {
+        "total": 8171,
+        "correct": 345,
+        "accuracy": 0.0422,
+        "false_negative_rate": 0.9578
+      }
+    },
+    "per_scenario": {
+      "http_curl": {
+        "label": "benign",
+        "count": 54,
+        "fp": 18,
+        "tn": 36,
+        "false_positive_rate": 0.3333,
+        "mean_attack_prob": 0.309
+      },
+      "tcp_bulk_iperf3": {
+        "label": "benign",
+        "count": 50,
+        "fp": 0,
+        "tn": 50,
+        "false_positive_rate": 0.0,
+        "mean_attack_prob": 0.064
+      },
+      "tcp_small_nc": {
+        "label": "benign",
+        "count": 90,
+        "fp": 90,
+        "tn": 0,
+        "false_positive_rate": 1.0,
+        "mean_attack_prob": 0.7616
+      },
+      "tcp_syn_flood_fixed": {
+        "label": "attack",
+        "count": 12,
+        "tp": 0,
+        "fn": 12,
+        "recall": 0.0,
+        "mean_attack_prob": 0.209
+      },
+      "tcp_syn_flood_random": {
+        "label": "attack",
+        "count": 4205,
+        "tp": 0,
+        "fn": 4205,
+        "recall": 0.0,
+        "mean_attack_prob": 0.3982
+      },
+      "tcp_varied_nc": {
+        "label": "benign",
+        "count": 87,
+        "fp": 61,
+        "tn": 26,
+        "false_positive_rate": 0.7011,
+        "mean_attack_prob": 0.5034
+      },
+      "udp_flood": {
+        "label": "attack",
+        "count": 3954,
+        "tp": 345,
+        "fn": 3609,
+        "recall": 0.0873,
+        "mean_attack_prob": 0.3783
+      },
+      "udp_iperf3": {
+        "label": "benign",
+        "count": 40,
+        "fp": 0,
+        "tn": 40,
+        "false_positive_rate": 0.0,
+        "mean_attack_prob": 0.2472
+      },
+      "udp_small_nc": {
+        "label": "benign",
+        "count": 72,
+        "fp": 18,
+        "tn": 54,
+        "false_positive_rate": 0.25,
+        "mean_attack_prob": 0.3399
+      }
+    }
+  }
+}

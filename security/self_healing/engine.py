@@ -19,16 +19,32 @@ logger = logging.getLogger(__name__)
 DEFAULT_CONFIG_PATH = str(Path(__file__).resolve().parent.parent.parent / "config" / "config.yaml")
 
 class SelfHealingEngine:
+    VALID_BLOCK_SCOPES = ("five_tuple", "src_dst_service")
+
     def __init__(self, config_path: str = DEFAULT_CONFIG_PATH):
         self.config = self._load_config(config_path)
-        sh_config = self.config.get('self_healing', {})
+        sh_config = self.config.get('security', {}).get('self_healing', {})
         
         self.enabled = sh_config.get('enabled', True)
         self.priority = sh_config.get('priority', 10)
         self.hard_timeout = sh_config.get('hard_timeout_seconds', 60)
+        self.block_scope = self._validate_block_scope(sh_config.get('block_scope', 'five_tuple'))
+        self.dry_run = self._validate_dry_run(sh_config.get('dry_run', False))
         
         # Track active mitigations: "datapath_id|match_hash" -> expiration_timestamp
         self._active_mitigations: Dict[str, float] = {}
+
+    @classmethod
+    def _validate_dry_run(cls, value) -> bool:
+        if not isinstance(value, bool):
+            raise ValueError(f"self_healing.dry_run must be a boolean, got {value!r}")
+        return value
+
+    @classmethod
+    def _validate_block_scope(cls, value) -> str:
+        if not isinstance(value, str) or value not in cls.VALID_BLOCK_SCOPES:
+            raise ValueError(f"self_healing.block_scope must be one of {cls.VALID_BLOCK_SCOPES}, got {value!r}")
+        return value
         
     def _load_config(self, path: str) -> Dict[str, Any]:
         p = Path(path)
@@ -75,19 +91,31 @@ class SelfHealingEngine:
             'ip_proto': record.ip_proto
         }
 
-        # Validate L4 fields
+        # Validate L4 fields according to block_scope
         if record.ip_proto == IPPROTO_TCP:
-            if not record.tcp_src or not record.tcp_dst:
-                logger.warning(f"[HEALING] REJECTED: Missing TCP ports for flow {record.ipv4_src}->{record.ipv4_dst}. Rule would be too broad.")
-                return self._create_rejected_action(datapath.id, decision, record, "REJECTED_INCOMPLETE", "Missing TCP ports")
-            match_kwargs['tcp_src'] = record.tcp_src
-            match_kwargs['tcp_dst'] = record.tcp_dst
+            if self.block_scope == "five_tuple":
+                if not record.tcp_src or not record.tcp_dst:
+                    logger.warning(f"[HEALING] REJECTED: Missing TCP ports for flow {record.ipv4_src}->{record.ipv4_dst}. Rule would be too broad.")
+                    return self._create_rejected_action(datapath.id, decision, record, "REJECTED_INCOMPLETE", "Missing TCP ports")
+                match_kwargs['tcp_src'] = record.tcp_src
+                match_kwargs['tcp_dst'] = record.tcp_dst
+            else:
+                if not record.tcp_dst:
+                    logger.warning(f"[HEALING] REJECTED: Missing TCP dst port for flow {record.ipv4_src}->{record.ipv4_dst}. Rule would be too broad.")
+                    return self._create_rejected_action(datapath.id, decision, record, "REJECTED_INCOMPLETE", "Missing TCP dst port")
+                match_kwargs['tcp_dst'] = record.tcp_dst
         elif record.ip_proto == IPPROTO_UDP:
-            if not record.udp_src or not record.udp_dst:
-                logger.warning(f"[HEALING] REJECTED: Missing UDP ports for flow {record.ipv4_src}->{record.ipv4_dst}. Rule would be too broad.")
-                return self._create_rejected_action(datapath.id, decision, record, "REJECTED_INCOMPLETE", "Missing UDP ports")
-            match_kwargs['udp_src'] = record.udp_src
-            match_kwargs['udp_dst'] = record.udp_dst
+            if self.block_scope == "five_tuple":
+                if not record.udp_src or not record.udp_dst:
+                    logger.warning(f"[HEALING] REJECTED: Missing UDP ports for flow {record.ipv4_src}->{record.ipv4_dst}. Rule would be too broad.")
+                    return self._create_rejected_action(datapath.id, decision, record, "REJECTED_INCOMPLETE", "Missing UDP ports")
+                match_kwargs['udp_src'] = record.udp_src
+                match_kwargs['udp_dst'] = record.udp_dst
+            else:
+                if not record.udp_dst:
+                    logger.warning(f"[HEALING] REJECTED: Missing UDP dst port for flow {record.ipv4_src}->{record.ipv4_dst}. Rule would be too broad.")
+                    return self._create_rejected_action(datapath.id, decision, record, "REJECTED_INCOMPLETE", "Missing UDP dst port")
+                match_kwargs['udp_dst'] = record.udp_dst
         elif record.ip_proto == IPPROTO_ICMP:
             # ICMP is fine with just IP + Protocol
             pass
@@ -95,7 +123,34 @@ class SelfHealingEngine:
             logger.warning(f"[HEALING] REJECTED: Unsupported protocol {record.ip_proto} for granular blocking.")
             return self._create_rejected_action(datapath.id, decision, record, "REJECTED_INCOMPLETE", "Unsupported protocol")
 
-        # 2. Duplicate Prevention
+        # 2. Dry-Run Handling
+        if self.dry_run:
+            logger.info(
+                f"[HEALING] DRY-RUN: would block {record.ipv4_src} -> {record.ipv4_dst} (Proto {record.ip_proto}) "
+                f"on DPID={datapath.id} | Priority={self.priority} | Timeout={self.hard_timeout}s | "
+                f"Risk: {decision.final_risk_score:.1f}"
+            )
+            return MitigationAction(
+                timestamp=current_time,
+                datapath_id=datapath.id,
+                eth_src=record.eth_src,
+                eth_dst=record.eth_dst,
+                ipv4_src=record.ipv4_src,
+                ipv4_dst=record.ipv4_dst,
+                ip_proto=record.ip_proto,
+                tcp_src=match_kwargs.get('tcp_src'),
+                tcp_dst=record.tcp_dst,
+                udp_src=match_kwargs.get('udp_src'),
+                udp_dst=record.udp_dst,
+                risk_score=decision.final_risk_score,
+                priority=self.priority,
+                hard_timeout=self.hard_timeout,
+                action="NONE",
+                reason="Dry run (enforcement disabled)",
+                status="DRY_RUN"
+            )
+
+        # 3. Duplicate Prevention
         match_hash = self._generate_match_hash(match_kwargs)
         mitigation_key = f"{datapath.id}|{match_hash}"
         
@@ -103,7 +158,7 @@ class SelfHealingEngine:
             logger.debug(f"[HEALING] IGNORED: Active mitigation already exists for {mitigation_key}")
             return self._create_rejected_action(datapath.id, decision, record, "IGNORED_DUPLICATE", "Quarantine already active")
 
-        # 3. OpenFlow Mitigation Installation
+        # 4. OpenFlow Mitigation Installation
         parser = datapath.ofproto_parser
         match = parser.OFPMatch(**match_kwargs)
         
@@ -123,9 +178,9 @@ class SelfHealingEngine:
             ipv4_src=record.ipv4_src,
             ipv4_dst=record.ipv4_dst,
             ip_proto=record.ip_proto,
-            tcp_src=record.tcp_src,
+            tcp_src=match_kwargs.get('tcp_src'),
             tcp_dst=record.tcp_dst,
-            udp_src=record.udp_src,
+            udp_src=match_kwargs.get('udp_src'),
             udp_dst=record.udp_dst,
             risk_score=decision.final_risk_score,
             priority=self.priority,

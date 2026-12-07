@@ -1,11 +1,16 @@
+from collections import deque
 import logging
 from fastapi import APIRouter, Depends, Request, HTTPException
 from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
+import sqlalchemy
 import asyncio
 
 from backend.models import database, schemas
 from backend.services.sse_manager import sse_manager
+
+_demo_metadata_cache: dict = {}
+_demo_events_history: deque = deque(maxlen=200)
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -24,7 +29,7 @@ async def ingest_event(event: schemas.IngestEvent, request: Request, db: Session
     We don't block the controller; it just fires and forgets.
     """
     # Simple IP check for prototype
-    if request.client.host != "127.0.0.1":
+    if request.client and request.client.host != "127.0.0.1" and request.client.host != "testclient":
         raise HTTPException(status_code=403, detail="Forbidden")
 
     try:
@@ -43,7 +48,8 @@ async def ingest_event(event: schemas.IngestEvent, request: Request, db: Session
                 udp_dst=data.get("udp_dst"),
                 packet_count=data.get("packet_count", 0),
                 byte_count=data.get("byte_count", 0),
-                duration_sec=data.get("duration_sec", 0.0)
+                duration_sec=data.get("duration_sec", 0.0),
+                flow_id=data.get("flow_id")
             )
             db.add(db_obj)
             db.commit()
@@ -56,18 +62,32 @@ async def ingest_event(event: schemas.IngestEvent, request: Request, db: Session
                 timestamp=data.get("timestamp", 0),
                 eth_src=data.get("eth_src"),
                 eth_dst=data.get("eth_dst"),
+                ipv4_src=data.get("ipv4_src"),
+                ipv4_dst=data.get("ipv4_dst"),
+                ip_proto=data.get("ip_proto"),
+                flow_id=data.get("flow_id"),
                 ai_probability=data.get("ai_probability", 0.0),
                 context_risk=data.get("context_risk", 0.0),
                 historical_risk=data.get("historical_risk", 0.0),
                 final_risk_score=data.get("final_risk_score", 0.0),
                 trust_state=data.get("trust_state", "UNKNOWN"),
                 action=data.get("action", "ALLOW"),
-                shap_explanation=data.get("shap_explanation")
+                shap_explanation=data.get("shap_explanation") if data.get("shap_explanation") is not None else sqlalchemy.sql.null()
             )
             db.add(db_obj)
             db.commit()
             db.refresh(db_obj)
-            await sse_manager.broadcast("decision", schemas.SecurityEventOut.from_orm(db_obj).dict())
+            decision_payload = schemas.SecurityEventOut.from_orm(db_obj).dict()
+            # Additive optional lifecycle fields: SSE only (no SQLite schema change)
+            for key in ("lifecycle_state", "previous_lifecycle_state", "clean_streak", "block_confirmation"):
+                if data.get(key) is not None or key in data:
+                    decision_payload[key] = data.get(key)
+            await sse_manager.broadcast("decision", decision_payload)
+            logger.info(
+                f"[INGEST] DECISION id={db_obj.id} stored and broadcast to "
+                f"{len(sse_manager.clients)} SSE client(s) "
+                f"({db_obj.ipv4_src}->{db_obj.ipv4_dst} state={db_obj.trust_state})"
+            )
 
         elif event.type == "MITIGATION":
             data = event.data
@@ -93,11 +113,41 @@ async def ingest_event(event: schemas.IngestEvent, request: Request, db: Session
             db.add(db_obj)
             db.commit()
             db.refresh(db_obj)
-            await sse_manager.broadcast("mitigation", schemas.MitigationOut.from_orm(db_obj).dict())
+            if data.get("evidence") is not None or data.get("timeline") is not None or data.get("detector") is not None:
+                _demo_metadata_cache[db_obj.id] = {
+                    "evidence": data.get("evidence"),
+                    "timeline": data.get("timeline"),
+                    "detector": data.get("detector"),
+                }
+            mitigation_payload = schemas.MitigationOut.from_orm(db_obj).dict()
+            for key in ("evidence", "timeline", "detector", "flow_id"):
+                if data.get(key) is not None:
+                    mitigation_payload[key] = data.get(key)
+            await sse_manager.broadcast("mitigation", mitigation_payload)
+            
+        elif event.type == "LIFECYCLE":
+            # Lifecycle events are ephemeral/continuous, so we just broadcast them directly
+            # without necessarily storing them in a new SQL table for the prototype.
+            await sse_manager.broadcast("lifecycle", event.data)
+            logger.info(f"[INGEST] LIFECYCLE broadcast for {event.data.get('eth_src')}: {event.data.get('state')}")
+
+        elif event.type in ("RULE_TRUSTED", "RULE_MONITOR", "DEMO_DETECTION"):
+            payload = dict(event.data)
+            payload["event_type"] = event.type
+            if "status" not in payload:
+                payload["status"] = event.type
+            if "id" not in payload:
+                payload["id"] = f"{event.type}-{payload.get('source') or payload.get('ipv4_src')}-{payload.get('timestamp')}"
+            _demo_events_history.append(payload)
+            await sse_manager.broadcast("demo", payload)
+            logger.info(
+                f"[INGEST] {event.type} broadcast for {payload.get('source') or payload.get('ipv4_src')}: "
+                f"tier={payload.get('tier')}"
+            )
             
         return {"status": "ok"}
     except Exception as e:
-        logger.error(f"Ingest failed: {e}")
+        logger.exception(f"Ingest failed for {event.type}: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
 
@@ -135,4 +185,50 @@ def get_events(db: Session = Depends(get_db), limit: int = 50):
 @router.get("/mitigations")
 def get_mitigations(db: Session = Depends(get_db), limit: int = 50):
     mits = db.query(database.MitigationModel).order_by(database.MitigationModel.timestamp.desc()).limit(limit).all()
-    return [schemas.MitigationOut.from_orm(m) for m in mits]
+    results = []
+    for m in mits:
+        item = schemas.MitigationOut.from_orm(m)
+        if m.id in _demo_metadata_cache:
+            meta = _demo_metadata_cache[m.id]
+            if meta.get("evidence") is not None:
+                item.evidence = meta["evidence"]
+            if meta.get("timeline") is not None:
+                item.timeline = meta["timeline"]
+            if meta.get("detector") is not None:
+                item.detector = meta["detector"]
+        results.append(item)
+    return results
+
+@router.get("/demo/events")
+def get_demo_events():
+    """Returns in-memory history of three-tier rule events (RULE_TRUSTED, RULE_MONITOR, DEMO_DETECTION)."""
+    return list(_demo_events_history)
+
+@router.post("/reset")
+def reset_database(db: Session = Depends(get_db)):
+    """
+    Safely truncate all data tables for a clean demo session.
+    Does NOT delete the database file.
+    """
+    try:
+        db.query(database.MitigationModel).delete()
+        db.query(database.SecurityEventModel).delete()
+        db.query(database.FlowModel).delete()
+        db.commit()
+        _demo_metadata_cache.clear()
+        _demo_events_history.clear()
+        return {"status": "ok", "message": "Database reset successfully."}
+    except Exception as e:
+        db.rollback()
+        logger.error(f"Database reset failed: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+@router.get("/topology")
+def get_topology():
+    try:
+        from config.config import load_config
+        config = load_config()
+        return config.get("topology", {"hosts": [], "switch": "s1"})
+    except Exception as e:
+        logger.error(f"Failed to load topology config: {e}")
+        return {"hosts": [], "switch": "s1"}

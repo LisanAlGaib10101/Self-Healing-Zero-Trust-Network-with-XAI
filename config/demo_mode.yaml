@@ -1,0 +1,44 @@
+# =============================================================================
+# DEMO MODE — lab/demonstration only. DISABLED BY DEFAULT.
+# =============================================================================
+# Separate from config/config.yaml on purpose: nothing here affects the normal
+# AI / Zero-Trust / self-healing pipeline, its thresholds, weights or dry_run.
+#
+# When enabled, a predefined rule (NOT the AI model) isolates one lab host:
+#   detector: "flood_rate" (default) or "port_trigger" (legacy magic-port trigger)
+#   action  : real OpenFlow DROP of all IPv4 from source host, expires by hard_timeout
+# See docs/demo_script.md. Set enabled: true only for the demonstration, then back.
+# =============================================================================
+demo_mode:
+  enabled: false
+  detector: "flood_rate"     # "flood_rate" (default) or "port_trigger"
+
+  # Three-tier rate-based states (TRUSTED / MONITOR / BLOCK) - optional, default false
+  tiers:
+    enabled: false            # default false: code path behaves exactly like v2
+    monitor_new_flows: 10     # default 10: crosses into MONITOR tier (when tiers.enabled: true)
+    block_new_flows: 30       # default 30: crosses into BLOCK tier (when tiers.enabled: true)
+    window_seconds: 3         # sliding window duration (seconds)
+    calm_seconds: 10          # hysteresis: seconds below monitor threshold to return to TRUSTED
+    protocols:
+      - TCP
+      - UDP
+
+  # Rate-based detector settings (used when detector: "flood_rate")
+  flood_rate:
+    window_seconds: 3         # sliding window duration (seconds)
+    min_new_flows: 30         # TCP SYN threshold within window
+    min_distinct_dst_ports: 0 # 0 = off (optional port-scan threshold)
+    only_protocols:
+      - TCP
+
+  # Reserved port trigger settings (used when detector: "port_trigger")
+  trigger:
+    source_ip: "10.0.0.1"     # h1; must be inside 10.0.0.0/24
+    tcp_port: 9999            # reserved; must not be a normal service port
+
+  isolation:
+    datapath_id: 1            # Mininet single,3 -> s1 is dpid 1; other switches are ignored
+    priority: 20              # above normal forwarding (1) and AI self-healing (10)
+    hard_timeout_seconds: 30  # 1-300; independent of self_healing.hard_timeout_seconds
+    confirm_timeout_seconds: 5

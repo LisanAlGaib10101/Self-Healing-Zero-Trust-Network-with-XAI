@@ -1,0 +1,10 @@
+{"run_id": 3, "scenario": "tcp_small_nc", "label": "benign", "src_ip": "10.0.0.1", "dst_ip": "10.0.0.2", "dst_port": 5001, "proto": 6, "start_epoch": 1791736907.8698628, "end_epoch": 1791736932.9835157}
+{"run_id": 3, "scenario": "tcp_varied_nc", "label": "benign", "src_ip": "10.0.0.1", "dst_ip": "10.0.0.2", "dst_port": 5001, "proto": 6, "start_epoch": 1791736947.9843173, "end_epoch": 1791736973.0846624}
+{"run_id": 3, "scenario": "tcp_bulk_iperf3", "label": "benign", "src_ip": "10.0.0.1", "dst_ip": "10.0.0.2", "dst_port": 5201, "proto": 6, "start_epoch": 1791736988.085377, "end_epoch": 1791737122.6100943}
+{"run_id": 3, "scenario": "udp_iperf3", "label": "benign", "src_ip": "10.0.0.1", "dst_ip": "10.0.0.2", "dst_port": 5201, "proto": 17, "start_epoch": 1791737137.610584, "end_epoch": 1791737274.162245}
+{"run_id": 3, "scenario": "udp_small_nc", "label": "benign", "src_ip": "10.0.0.1", "dst_ip": "10.0.0.2", "dst_port": 5002, "proto": 17, "start_epoch": 1791737289.1631122, "end_epoch": 1791737314.2718318}
+{"run_id": 3, "scenario": "http_curl", "label": "benign", "src_ip": "10.0.0.1", "dst_ip": "10.0.0.2", "dst_port": 8080, "proto": 6, "start_epoch": 1791737329.272395, "end_epoch": 1791738547.7391214}
+{"run_id": 3, "scenario": "tcp_syn_flood_fixed", "label": "attack", "src_ip": "10.0.0.1", "dst_ip": "10.0.0.2", "dst_port": 80, "proto": 6, "start_epoch": 1791738562.7395616, "end_epoch": 1791738566.7739067}
+{"run_id": 3, "scenario": "tcp_syn_flood_random", "label": "attack", "src_ip": "10.0.0.1", "dst_ip": "10.0.0.2", "dst_port": 80, "proto": 6, "start_epoch": 1791738581.77457, "end_epoch": 1791738585.8240066}
+{"run_id": 3, "scenario": "udp_flood", "label": "attack", "src_ip": "10.0.0.1", "dst_ip": "10.0.0.2", "dst_port": 5002, "proto": 17, "start_epoch": 1791738600.8245356, "end_epoch": 1791738604.8581076}
+{"run_id": 3, "scenario": "port_scan", "label": "attack", "src_ip": "10.0.0.1", "dst_ip": "10.0.0.2", "dst_port": null, "proto": 6, "start_epoch": 1791738619.858605, "end_epoch": 1791738621.3111033}

@@ -48,19 +48,7 @@ class ShapExplainer:
         Predicts and explains a single FlowFeatureRecord using SHAP.
         Returns the prediction, confidence, feature contributions, and a human-readable explanation.
         """
-        duration_us = record.duration_sec * 1000000.0
-        
-        feature_vector = [
-            float(record.ip_proto if record.ip_proto else 0),
-            float(duration_us),
-            float(record.packet_count),
-            float(record.byte_count),
-            float(record.byte_rate),
-            float(record.packet_rate),
-            float(record.avg_packet_size)
-        ]
-        
-        X_raw = pd.DataFrame([feature_vector], columns=self.feature_names)
+        X_raw, _ = record.to_model_features()
         X_scaled = self.preprocessor.transform(X_raw)
         
         # 1. Prediction
@@ -118,3 +106,69 @@ class ShapExplainer:
             "top_features": top_features,
             "human_explanation": explanation
         }
+
+    def explain_records_batch(self, records: list, X_scaled=None, probabilities=None) -> list:
+        """
+        Predicts and explains a batch of FlowFeatureRecords using SHAP.
+        Returns a list of explanation dictionaries corresponding 1-to-1 with records.
+        """
+        if not records:
+            return []
+
+        if X_scaled is None:
+            vectors = []
+            for r in records:
+                _, v = r.to_model_features()
+                vectors.append(v)
+            X_raw = pd.DataFrame(vectors, columns=FlowFeatureRecord.MODEL_FEATURE_NAMES)
+            X_scaled = self.preprocessor.transform(X_raw)
+
+        if probabilities is None:
+            probabilities = self.model.predict_proba(X_scaled)
+
+        shap_values_out = self.explainer.shap_values(X_scaled)
+
+        if isinstance(shap_values_out, list):
+            shap_attack = shap_values_out[1]
+        elif len(shap_values_out.shape) == 3:
+            shap_attack = shap_values_out[:, :, 1]
+        else:
+            shap_attack = shap_values_out
+
+        explanations = []
+        for idx in range(len(records)):
+            prob_attack = float(probabilities[idx][1])
+            label = 1 if prob_attack > 0.5 else 0
+            prediction_str = "attack" if label == 1 else "normal"
+
+            row_shap = shap_attack[idx]
+            contributions = {}
+            for i, name in enumerate(self.feature_names):
+                contributions[name] = float(row_shap[i])
+
+            sorted_features = sorted(contributions.items(), key=lambda item: abs(item[1]), reverse=True)
+            top_features = [{"feature": k, "contribution": v} for k, v in sorted_features]
+
+            top_feature_name = sorted_features[0][0]
+            top_feature_val = sorted_features[0][1]
+            if top_feature_val > 0:
+                direction_str = "pushes the prediction toward an Attack classification"
+            else:
+                direction_str = "pushes the prediction toward a Normal classification"
+
+            confidence_to_print = prob_attack if label == 1 else (1.0 - prob_attack)
+            explanation = (
+                f"The flow was classified as '{prediction_str}' with {confidence_to_print:.1%} confidence. "
+                f"The most influential feature was '{top_feature_name}', which contributed {top_feature_val:+.4f} "
+                f"to the model's predicted attack probability, meaning it {direction_str}."
+            )
+            explanations.append({
+                "prediction": prediction_str,
+                "label": label,
+                "confidence": float(prob_attack) if label == 1 else float(1.0 - prob_attack),
+                "feature_contributions": contributions,
+                "top_features": top_features,
+                "human_explanation": explanation
+            })
+
+        return explanations

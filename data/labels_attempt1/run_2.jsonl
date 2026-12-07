@@ -1,0 +1,10 @@
+{"run_id": 2, "scenario": "tcp_small_nc", "label": "benign", "src_ip": "10.0.0.1", "dst_ip": "10.0.0.2", "dst_port": 5001, "proto": 6, "start_epoch": 1791735175.7679489, "end_epoch": 1791735201.6552114}
+{"run_id": 2, "scenario": "tcp_varied_nc", "label": "benign", "src_ip": "10.0.0.1", "dst_ip": "10.0.0.2", "dst_port": 5001, "proto": 6, "start_epoch": 1791735216.6613703, "end_epoch": 1791735242.5019124}
+{"run_id": 2, "scenario": "tcp_bulk_iperf3", "label": "benign", "src_ip": "10.0.0.1", "dst_ip": "10.0.0.2", "dst_port": 5201, "proto": 6, "start_epoch": 1791735257.5106006, "end_epoch": 1791735394.1130672}
+{"run_id": 2, "scenario": "udp_iperf3", "label": "benign", "src_ip": "10.0.0.1", "dst_ip": "10.0.0.2", "dst_port": 5201, "proto": 17, "start_epoch": 1791735409.1206203, "end_epoch": 1791735545.6586487}
+{"run_id": 2, "scenario": "udp_small_nc", "label": "benign", "src_ip": "10.0.0.1", "dst_ip": "10.0.0.2", "dst_port": 5002, "proto": 17, "start_epoch": 1791735560.6970675, "end_epoch": 1791735586.3224318}
+{"run_id": 2, "scenario": "http_curl", "label": "benign", "src_ip": "10.0.0.1", "dst_ip": "10.0.0.2", "dst_port": 8080, "proto": 6, "start_epoch": 1791735601.3331347, "end_epoch": 1791736819.2313502}
+{"run_id": 2, "scenario": "tcp_syn_flood_fixed", "label": "attack", "src_ip": "10.0.0.1", "dst_ip": "10.0.0.2", "dst_port": 80, "proto": 6, "start_epoch": 1791736834.263224, "end_epoch": 1791736838.3031619}
+{"run_id": 2, "scenario": "tcp_syn_flood_random", "label": "attack", "src_ip": "10.0.0.1", "dst_ip": "10.0.0.2", "dst_port": 80, "proto": 6, "start_epoch": 1791736853.3036718, "end_epoch": 1791736857.3520997}
+{"run_id": 2, "scenario": "udp_flood", "label": "attack", "src_ip": "10.0.0.1", "dst_ip": "10.0.0.2", "dst_port": 5002, "proto": 17, "start_epoch": 1791736872.352723, "end_epoch": 1791736876.4022152}
+{"run_id": 2, "scenario": "port_scan", "label": "attack", "src_ip": "10.0.0.1", "dst_ip": "10.0.0.2", "dst_port": null, "proto": 6, "start_epoch": 1791736891.4050407, "end_epoch": 1791736892.8687603}

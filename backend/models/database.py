@@ -23,6 +23,7 @@ class FlowModel(Base):
     packet_count = Column(Integer)
     byte_count = Column(Integer)
     duration_sec = Column(Float)
+    flow_id = Column(String, index=True, nullable=True)
 
 class SecurityEventModel(Base):
     __tablename__ = "security_events"
@@ -30,12 +31,16 @@ class SecurityEventModel(Base):
     timestamp = Column(Float, index=True)
     eth_src = Column(String, index=True)
     eth_dst = Column(String, index=True)
+    ipv4_src = Column(String, nullable=True)
+    ipv4_dst = Column(String, nullable=True)
+    ip_proto = Column(Integer, nullable=True)
     ai_probability = Column(Float)
     context_risk = Column(Float)
     historical_risk = Column(Float)
     final_risk_score = Column(Float)
     trust_state = Column(String)
     action = Column(String)
+    flow_id = Column(String, index=True, nullable=True)
     shap_explanation = Column(JSON, nullable=True)
 
 class MitigationModel(Base):

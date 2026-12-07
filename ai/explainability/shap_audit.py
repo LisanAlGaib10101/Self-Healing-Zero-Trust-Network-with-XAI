@@ -21,15 +21,8 @@ def audit():
         avg_packet_size=60.0
     )
     
-    duration_us = synthetic_flow.duration_sec * 1000000.0
-    feature_vector = [
-        float(synthetic_flow.ip_proto), float(duration_us), float(synthetic_flow.packet_count),
-        float(synthetic_flow.byte_count), float(synthetic_flow.byte_rate),
-        float(synthetic_flow.packet_rate), float(synthetic_flow.avg_packet_size)
-    ]
-    
-    X_raw = np.array(feature_vector).reshape(1, -1)
-    X_scaled = explainer.preprocessor.transform(X_raw)
+    X_raw, _ = synthetic_flow.to_model_features()
+    X_scaled = explainer.preprocessor.transform(X_raw.values)
     
     # 1. Model Output
     prob = rf.predict_proba(X_scaled)[0]

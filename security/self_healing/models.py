@@ -19,7 +19,7 @@ class MitigationAction:
     hard_timeout: int
     action: str
     reason: str
-    status: str  # "APPLIED", "IGNORED_DUPLICATE", "REJECTED_INCOMPLETE"
+    status: str  # "APPLIED", "IGNORED_DUPLICATE", "REJECTED_INCOMPLETE", "DRY_RUN"
 
     def to_dict(self):
         return {

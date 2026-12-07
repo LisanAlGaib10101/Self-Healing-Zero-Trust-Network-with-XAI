@@ -36,3 +36,15 @@ class CSVStorage:
                 writer.writerow(record.to_dict())
         except Exception as e:
             logger.error(f"[STORAGE] Failed to write record: {e}")
+
+    def store_records_batch(self, records: list):
+        """Appends a batch of FlowFeatureRecords to the CSV file in a single file operation."""
+        if not records:
+            return
+        try:
+            with open(self.file_path, mode='a', newline='') as f:
+                writer = csv.DictWriter(f, fieldnames=FlowFeatureRecord.get_csv_headers())
+                writer.writerows([r.to_dict() for r in records])
+                f.flush()
+        except Exception as e:
+            logger.error(f"[STORAGE] Failed to write batch records: {e}")

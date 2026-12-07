@@ -30,6 +30,13 @@ sdn:
   monitoring:
     stats_interval: 5
 
+stats:
+  max_flows_per_poll: 500
+  yield_every: 50
+
+flow:
+  idle_timeout_seconds: 10
+
 ai:
   model:
     type: "neural_network"
@@ -47,15 +54,43 @@ security:
     thresholds:
       monitor: 40
       block: 70
+    # A BLOCK needs this many consecutive decisions with risk >= block threshold
+    # inside confirmation_window_seconds. 1 = immediate block (legacy behaviour).
+    block_confirmations: 3
+    confirmation_window_seconds: 30
     decay:
       rate_lambda: 0.05
       penalty_alpha: 0.5
       cleanup_timeout_seconds: 3600
+    # Continuous trust lifecycle (wraps the score above; does not alter it).
+    # RECOVERY_MONITORING -> RECOVERED requires this many consecutive normal
+    # (TRUSTED-level) decisions observed AFTER the DROP rule has ended.
+    # initial_state: UNKNOWN (new endpoints must earn trust) or TRUSTED (legacy
+    # behaviour). warmup_observations = consecutive clean decisions needed for
+    # UNKNOWN -> TRUSTED. The post-block cooldown is the existing mechanism:
+    # BLOCKED -> RECOVERY_MONITORING when the DROP rule (hard_timeout_seconds) is installed.
+    lifecycle:
+      initial_state: UNKNOWN
+      warmup_observations: 3
+      recovery_clean_observations: 3
+      recovered_hold_seconds: 30
   self_healing:
     enabled: true
+    dry_run: false
     priority: 10
     hard_timeout_seconds: 60
     max_active_blocks: 100
+    block_scope: "five_tuple"
+
+topology:
+  hosts:
+    - id: "h1"
+      ip: "10.0.0.1"
+      mac: "00:00:00:00:00:01"
+    - id: "h2"
+      ip: "10.0.0.2"
+      mac: "00:00:00:00:00:02"
+  switch: "s1"
 
 backend:
   host: "127.0.0.1"

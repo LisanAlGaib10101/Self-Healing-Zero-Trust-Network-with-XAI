@@ -37,18 +37,38 @@ class FlowManager:
         self.datapath.send_msg(mod)
         logger.debug(f"[FLOW] Installing forwarding flow on dpid={self.datapath.id} priority={priority}")
 
-    def drop_flow(self, priority, match, idle_timeout=0, hard_timeout=0):
+    def drop_flow(self, priority, match, idle_timeout=0, hard_timeout=0, cookie=None, flags=None):
         """
         Installs a drop flow on the switch.
+
+        ``cookie`` and ``flags`` are optional and only forwarded to OFPFlowMod when
+        given, so existing callers produce exactly the same message as before.
+        Returns the flow-mod message that was sent (its ``xid`` is set by send_msg).
         """
         # Empty actions mean drop
         inst = [self.parser.OFPInstructionActions(self.ofproto.OFPIT_APPLY_ACTIONS, [])]
-        mod = self.parser.OFPFlowMod(datapath=self.datapath, priority=priority,
-                                     match=match, instructions=inst,
-                                     idle_timeout=idle_timeout,
-                                     hard_timeout=hard_timeout)
+        kwargs = dict(datapath=self.datapath, priority=priority,
+                      match=match, instructions=inst,
+                      idle_timeout=idle_timeout,
+                      hard_timeout=hard_timeout)
+        if cookie is not None:
+            kwargs['cookie'] = cookie
+        if flags is not None:
+            kwargs['flags'] = flags
+        mod = self.parser.OFPFlowMod(**kwargs)
         self.datapath.send_msg(mod)
         logger.debug(f"[FLOW] Installing drop flow on dpid={self.datapath.id} priority={priority}")
+        return mod
+
+    def send_barrier(self):
+        """
+        Sends an OFPBarrierRequest. The switch answers with a barrier reply only after
+        every earlier message (e.g. a flow-mod) has been processed, which is how callers
+        can confirm that a rule was really installed. Returns the request (with xid).
+        """
+        req = self.parser.OFPBarrierRequest(self.datapath)
+        self.datapath.send_msg(req)
+        return req
 
     def remove_flow(self, match):
         """
