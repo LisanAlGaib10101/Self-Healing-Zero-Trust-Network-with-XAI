@@ -66,7 +66,10 @@ security:
     #                       H = 1.0 and the score becomes 30 + 60 * AI.
     history:
       mode: ema
-      ema_beta: 0.3
+      ema_beta: 0.5
+      # Seconds without an update before H starts decaying (ema mode only).
+      # Keep it above the stats poll interval.
+      idle_grace_seconds: 10
     decay:
       rate_lambda: 0.05
       penalty_alpha: 0.5

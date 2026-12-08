@@ -76,6 +76,9 @@ class StatsMonitor:
         # Set of flow keys seen in the *current* stats reply (used for cleanup)
         self._current_reply_keys: set = set()
         self._cycle_id: int = 0
+        # Parts of a multipart flow-stats reply that are still being received,
+        # per datapath id (see _collect_reply_parts).
+        self._pending_reply_parts: Dict[object, list] = {}
         self.skipped_flows_count: int = 0
 
         # Load and validate stats config
@@ -205,6 +208,25 @@ class StatsMonitor:
 
         return (delta_pkts, delta_bytes, delta_dur)
 
+    def _collect_reply_parts(self, msg, ofproto):
+        """A switch splits a large flow-stats reply into several messages, all
+        but the last flagged OFPMPF_REPLY_MORE. Join them so one poll is one
+        cycle: handling each part separately bumped the cycle id several times
+        per poll (which reset per-cycle block confirmation and EMA history)
+        and dropped delta state for flows that were in the other parts.
+        Returns the full body, or None while parts are still arriving."""
+        more_flag = getattr(ofproto, 'OFPMPF_REPLY_MORE', 1)
+        flags = getattr(msg, 'flags', 0)
+        has_more = isinstance(flags, int) and isinstance(more_flag, int) and bool(flags & more_flag)
+        key = getattr(getattr(msg, 'datapath', None), 'id', None)
+        if not isinstance(key, (int, str)):
+            key = None
+        parts = self._pending_reply_parts.setdefault(key, [])
+        parts.extend(msg.body)
+        if has_more:
+            return None
+        return self._pending_reply_parts.pop(key)
+
     # ------------------------------------------------------------------
     # Main handler
     # ------------------------------------------------------------------
@@ -223,12 +245,16 @@ class StatsMonitor:
         datapath = msg.datapath
         ofproto = datapath.ofproto
 
+        body = self._collect_reply_parts(msg, ofproto)
+        if body is None:
+            return  # more parts of this poll's reply are still coming
+
         self._cycle_id += 1
         self._current_reply_keys.clear()
         enforced_ipv4_srcs = set()
         active_candidates = []
 
-        for stat in ev.msg.body:
+        for stat in body:
             # Demo-mode isolation rule: not an AI-pipeline flow and not AI enforcement.
             # Never scored, never fed to the trust lifecycle.
             if self.demo_rule_cookie is not None and getattr(stat, 'cookie', None) == self.demo_rule_cookie:

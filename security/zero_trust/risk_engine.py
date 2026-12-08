@@ -63,7 +63,8 @@ class RiskEngine:
             cleanup_timeout_seconds=cleanup_timeout,
             clock=clock,
             history_mode=self.history_mode,
-            ema_beta=history.get('ema_beta', 0.3),
+            ema_beta=history.get('ema_beta', 0.5),
+            ema_idle_grace_seconds=history.get('idle_grace_seconds', 10.0),
         )
 
         # Continuous trust lifecycle (layered around the score; does not change it)

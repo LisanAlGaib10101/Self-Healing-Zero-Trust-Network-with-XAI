@@ -12,7 +12,8 @@ class StateManager:
 
     def __init__(self, rate_lambda: float = 0.05, penalty_alpha: float = 0.5, cleanup_timeout_seconds: int = 3600,
                  clock: Optional[Callable[[], float]] = None,
-                 history_mode: str = "accumulate", ema_beta: float = 0.3):
+                 history_mode: str = "accumulate", ema_beta: float = 0.3,
+                 ema_idle_grace_seconds: float = 10.0):
         self.rate_lambda = rate_lambda
         self.penalty_alpha = penalty_alpha
         # history_mode:
@@ -22,13 +23,20 @@ class StateManager:
         #   "ema": H is an exponential moving average of the per-cycle max AI
         #       probability, H <- (1-beta)*H + beta*AI, so it tracks how risky the
         #       host has typically looked instead of how many polls it was seen.
-        #   Both decay toward 0 with rate_lambda while the host is idle.
+        #   Both decay toward 0 with rate_lambda while the host is idle. In "ema"
+        #   mode decay only starts once the host has had no update for
+        #   ema_idle_grace_seconds: decaying between consecutive polls as well
+        #   capped H well below the AI score (about 0.6 for AI 0.9 with 5 s
+        #   polls), so a sustained attacker never reached the block threshold.
         if history_mode not in self.HISTORY_MODES:
             raise ValueError(f"zero_trust.history.mode must be one of {self.HISTORY_MODES}, got {history_mode!r}")
         if not (0.0 < float(ema_beta) <= 1.0):
             raise ValueError(f"zero_trust.history.ema_beta must be in (0, 1], got {ema_beta!r}")
         self.history_mode = history_mode
         self.ema_beta = float(ema_beta)
+        if float(ema_idle_grace_seconds) < 0:
+            raise ValueError(f"zero_trust.history.idle_grace_seconds must be >= 0, got {ema_idle_grace_seconds!r}")
+        self.ema_idle_grace_seconds = float(ema_idle_grace_seconds)
         self.cleanup_timeout_seconds = cleanup_timeout_seconds
         # Injectable time source so tests never need to sleep.
         self._clock: Callable[[], float] = clock or time.time
@@ -61,6 +69,9 @@ class StateManager:
             
         h_prev, last_update = self._history[eth_src]
         delta_t = max(0.0, current_time - last_update)
+        if self.history_mode == "ema":
+            # No decay while the host is still being observed every poll.
+            delta_t = max(0.0, delta_t - self.ema_idle_grace_seconds)
         
         h_current = h_prev * math.exp(-self.rate_lambda * delta_t)
         return min(1.0, max(0.0, h_current))

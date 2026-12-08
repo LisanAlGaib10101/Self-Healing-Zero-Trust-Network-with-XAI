@@ -91,6 +91,17 @@ class TestEmaHistory(unittest.TestCase):
         sm.update_historical_risk("h", 0.4, 1.0, cycle_id=1)
         self.assertAlmostEqual(sm.get_historical_risk("h", 1.0), 0.4)  # 0.5*0 + 0.5*0.8
 
+    def test_sustained_attacker_reaches_ai_level_despite_decay(self):
+        """With real decay and 5 s polls, H must still converge to the AI score
+        while the host is observed every poll, and decay only once it goes idle."""
+        sm = StateManager(history_mode="ema", ema_beta=0.5, rate_lambda=0.05,
+                          ema_idle_grace_seconds=10.0)
+        for cycle in range(8):
+            sm.update_historical_risk("h", 0.9, float(cycle * 5), cycle_id=cycle)
+        self.assertGreater(sm.get_historical_risk("h", 35.0), 0.88)
+        self.assertGreater(sm.get_historical_risk("h", 45.0), 0.88)   # inside grace
+        self.assertLess(sm.get_historical_risk("h", 95.0), 0.1)       # idle for 60 s
+
     def test_invalid_mode_rejected(self):
         with self.assertRaises(ValueError):
             StateManager(history_mode="sum")
