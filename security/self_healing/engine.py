@@ -19,7 +19,7 @@ logger = logging.getLogger(__name__)
 DEFAULT_CONFIG_PATH = str(Path(__file__).resolve().parent.parent.parent / "config" / "config.yaml")
 
 class SelfHealingEngine:
-    VALID_BLOCK_SCOPES = ("five_tuple", "src_dst_service")
+    VALID_BLOCK_SCOPES = ("five_tuple", "src_dst_service", "src_host")
 
     def __init__(self, config_path: str = DEFAULT_CONFIG_PATH):
         self.config = self._load_config(config_path)
@@ -92,7 +92,13 @@ class SelfHealingEngine:
         }
 
         # Validate L4 fields according to block_scope
-        if record.ip_proto == IPPROTO_TCP:
+        if self.block_scope == "src_host":
+            # Quarantine the source host: drop all IPv4 traffic it sends, whatever
+            # the destination, protocol or ports. One rule per host, so a flood or
+            # scan that rotates source ports cannot get around it, and a host does
+            # not collect one rule per connection.
+            match_kwargs = {'eth_type': 0x0800, 'ipv4_src': record.ipv4_src}
+        elif record.ip_proto == IPPROTO_TCP:
             if self.block_scope == "five_tuple":
                 if not record.tcp_src or not record.tcp_dst:
                     logger.warning(f"[HEALING] REJECTED: Missing TCP ports for flow {record.ipv4_src}->{record.ipv4_dst}. Rule would be too broad.")
@@ -139,9 +145,9 @@ class SelfHealingEngine:
                 ipv4_dst=record.ipv4_dst,
                 ip_proto=record.ip_proto,
                 tcp_src=match_kwargs.get('tcp_src'),
-                tcp_dst=record.tcp_dst,
+                tcp_dst=match_kwargs.get('tcp_dst'),
                 udp_src=match_kwargs.get('udp_src'),
-                udp_dst=record.udp_dst,
+                udp_dst=match_kwargs.get('udp_dst'),
                 risk_score=decision.final_risk_score,
                 priority=self.priority,
                 hard_timeout=self.hard_timeout,
@@ -179,19 +185,20 @@ class SelfHealingEngine:
             ipv4_dst=record.ipv4_dst,
             ip_proto=record.ip_proto,
             tcp_src=match_kwargs.get('tcp_src'),
-            tcp_dst=record.tcp_dst,
+            tcp_dst=match_kwargs.get('tcp_dst'),
             udp_src=match_kwargs.get('udp_src'),
-            udp_dst=record.udp_dst,
+            udp_dst=match_kwargs.get('udp_dst'),
             risk_score=decision.final_risk_score,
             priority=self.priority,
             hard_timeout=self.hard_timeout,
             action="DROP",
-            reason="Zero Trust BLOCK",
+            reason="Zero Trust BLOCK (source host quarantined)" if self.block_scope == "src_host" else "Zero Trust BLOCK",
             status="APPLIED"
         )
         
         logger.warning(
-            f"[HEALING] APPLIED: Blocked {record.ipv4_src} -> {record.ipv4_dst} (Proto {record.ip_proto}) "
+            f"[HEALING] APPLIED: Blocked {record.ipv4_src} -> "
+            f"{'ALL (source host quarantined)' if self.block_scope == 'src_host' else record.ipv4_dst} (Proto {record.ip_proto}) "
             f"on DPID={datapath.id} | Priority={self.priority} | Timeout={self.hard_timeout}s | "
             f"Risk: {decision.final_risk_score:.1f}"
         )

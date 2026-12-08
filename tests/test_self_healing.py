@@ -9,6 +9,8 @@ from sdn.features.schema import FlowFeatureRecord
 class TestSelfHealingEngine(unittest.TestCase):
     def setUp(self):
         self.engine = SelfHealingEngine()
+        # These tests cover the per-flow scopes; src_host has its own tests below.
+        self.engine.block_scope = "five_tuple"
         self.engine.enabled = True
         self.engine.priority = 10
         self.engine.hard_timeout = 60
@@ -151,6 +153,29 @@ class TestSelfHealingEngine(unittest.TestCase):
         self.assertFalse(engine.enabled)
         self.assertEqual(engine.priority, 99)
         self.assertEqual(engine.hard_timeout, 120)
+
+
+    @patch('security.self_healing.engine.FlowManager')
+    def test_src_host_scope_blocks_whole_source(self, mock_fm_cls):
+        mock_fm_cls.return_value = self.mock_flow_mgr
+        self.engine.block_scope = "src_host"
+        action = self.engine.mitigate(self.mock_datapath, self._make_decision(), self._make_record(proto=6))
+        self.assertEqual(action.status, "APPLIED")
+        self.mock_parser.OFPMatch.assert_called_with(eth_type=0x0800, ipv4_src="10.0.0.1")
+
+    @patch('security.self_healing.engine.FlowManager')
+    def test_src_host_scope_one_rule_per_host(self, mock_fm_cls):
+        """A port-rotating source gets one quarantine rule, not one per connection."""
+        mock_fm_cls.return_value = self.mock_flow_mgr
+        self.engine.block_scope = "src_host"
+        first = self.engine.mitigate(self.mock_datapath, self._make_decision(), self._make_record(tcp_src=1000))
+        second = self.engine.mitigate(self.mock_datapath, self._make_decision(), self._make_record(tcp_src=2000))
+        self.assertEqual(first.status, "APPLIED")
+        self.assertEqual(second.status, "IGNORED_DUPLICATE")
+        self.assertEqual(self.mock_flow_mgr.drop_flow.call_count, 1)
+
+    def test_src_host_is_a_valid_scope(self):
+        self.assertEqual(SelfHealingEngine._validate_block_scope("src_host"), "src_host")
 
 if __name__ == '__main__':
     unittest.main()

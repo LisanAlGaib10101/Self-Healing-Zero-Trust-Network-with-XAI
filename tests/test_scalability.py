@@ -182,6 +182,33 @@ class TestPerPollCapAndYielding(unittest.TestCase):
             mock_sleep.assert_any_call(0)
 
 
+    def test_multipart_reply_is_one_poll(self):
+        """A reply split into parts (OFPMPF_REPLY_MORE) is processed once, as one cycle."""
+        app = MagicMock()
+        with patch('sdn.controller.stats_monitor.hub.spawn'):
+            monitor = StatsMonitor(app, interval=5, max_flows_per_poll=3, yield_every=50)
+        monitor.event_dispatcher = MagicMock()
+        monitor.risk_engine = MagicMock()
+        monitor.healing_engine = MagicMock()
+
+        deltas = [10, 50, 100, 200, 5, 20]
+        stats = [self.MockStat(i + 1, deltas[i]) for i in range(len(deltas))]
+
+        def part(body, flags):
+            ev = MagicMock()
+            ev.msg.datapath.id = 1
+            ev.msg.datapath.ofproto.OFPMPF_REPLY_MORE = 1
+            ev.msg.flags = flags
+            ev.msg.body = body
+            return ev
+
+        monitor.handle_flow_stats_reply(part(stats[:4], 1))
+        self.assertEqual(monitor._cycle_id, 0)          # waiting for the rest
+        monitor.handle_flow_stats_reply(part(stats[4:], 0))
+        self.assertEqual(monitor._cycle_id, 1)          # one poll, one cycle
+        self.assertEqual(monitor.skipped_flows_count, 3)  # cap applied over all 6 flows
+
+
 class TestBufferedCSVStorage(unittest.TestCase):
     """Step 3 Tests: Buffered CSV writing."""
 
@@ -365,9 +392,11 @@ class TestRunnerTimeoutAndYieldTable(unittest.TestCase):
                 entry = json.loads(f.readline())
 
             self.assertEqual(entry["status"], "timed_out")
-            # Verify kill commands were issued to hosts
-            self.assertTrue(h1_mock.cmd.called)
-            self.assertTrue(h2_mock.cmd.called)
+            # Kill commands go through a separate process (the timed-out worker
+            # still holds the host shell), then the shell is interrupted/drained.
+            self.assertTrue(h1_mock.popen.called)
+            self.assertTrue(h2_mock.popen.called)
+            self.assertTrue(h1_mock.sendInt.called)
 
     def test_compute_and_print_run_yield(self):
         with tempfile.TemporaryDirectory() as tmpdir:

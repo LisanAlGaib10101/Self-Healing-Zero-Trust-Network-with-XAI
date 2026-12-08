@@ -415,7 +415,7 @@ class TestNormalPipelineUnchanged(unittest.TestCase):
         self.assertEqual(engine.priority, sh["priority"])
         self.assertEqual(engine.block_scope, sh["block_scope"])
         self.assertEqual(engine.dry_run, sh["dry_run"])
-        self.assertEqual(sh["block_scope"], "five_tuple")
+        self.assertEqual(sh["block_scope"], "src_host")
 
     def test_demo_module_does_not_import_ai_or_risk_code(self):
         code = (

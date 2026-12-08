@@ -116,7 +116,7 @@ def run_tcp_bulk_iperf3(h1, h2, benign_repeats=3, **kwargs):
     h2.cmd("iperf3 -s -p 5201 > /dev/null 2>&1 &")
     time.sleep(1.0)
     for _ in range(benign_repeats):
-        h1.cmd("iperf3 -c 10.0.0.2 -p 5201 -P 4 -t 4 > /dev/null 2>&1")
+        h1.cmd("timeout 15s iperf3 -c 10.0.0.2 -p 5201 -P 4 -t 4 --connect-timeout 3000 > /dev/null 2>&1")
         time.sleep(0.5)
     h2.cmd("pkill -f 'iperf3' || true")
 
@@ -126,7 +126,7 @@ def run_udp_iperf3(h1, h2, benign_repeats=3, **kwargs):
     h2.cmd("iperf3 -s -p 5201 > /dev/null 2>&1 &")
     time.sleep(1.0)
     for _ in range(benign_repeats):
-        h1.cmd("iperf3 -u -c 10.0.0.2 -p 5201 -b 2M -P 4 -t 4 > /dev/null 2>&1")
+        h1.cmd("timeout 15s iperf3 -u -c 10.0.0.2 -p 5201 -b 2M -P 4 -t 4 --connect-timeout 3000 > /dev/null 2>&1")
         time.sleep(0.5)
     h2.cmd("pkill -f 'iperf3' || true")
 
@@ -176,6 +176,21 @@ def run_tcp_syn_flood_fixed(h1, h2, attack_duration=25.0, **kwargs):
     h1.cmd(f"timeout {dur}s hping3 -k -S -p 80 -c {count} -i u20000 10.0.0.2 > /dev/null 2>&1 || true")
 
 
+def run_tcp_syn_flood_fixed_varied(h1, h2, **kwargs):
+    """Several short fixed-source-port SYN floods at different rates and ports.
+
+    A fixed-port flood is a single OpenFlow flow, so one flood per run gives the
+    model only one example. This yields 6 distinct attack flows per run
+    (rates 20/50/100 pps, two source ports each, 8 s each).
+    """
+    plan = [(20, 41001, 80), (20, 41002, 443), (50, 41003, 80),
+            (50, 41004, 22), (100, 41005, 80), (100, 41006, 8080)]
+    for rate, sport, dport in plan:
+        interval_us = int(1_000_000 / rate)
+        h1.cmd(f"timeout 8s hping3 -S -k -s {sport} -p {dport} -i u{interval_us} 10.0.0.2 > /dev/null 2>&1 || true")
+        time.sleep(1.0)
+
+
 def run_tcp_syn_flood_random(h1, h2, attack_duration=25.0, random_flood_rate=50, **kwargs):
     """Bounded TCP SYN flood with random source ports (rate-limited <= 1,500 flows)."""
     dur = int(attack_duration)
@@ -200,6 +215,23 @@ def run_port_scan(h1, h2, **kwargs):
         h1.cmd("timeout 20s hping3 --scan 1-80 -S 10.0.0.2 > /dev/null 2>&1 || true")
 
 
+def run_port_scan_varied(h1, h2, **kwargs):
+    """Several SYN scans with different rates and port ranges.
+
+    The plain port_scan is one short 80-port burst, which lands in one or two
+    polls; a model trained only on that misses slower scans spread over many
+    polls. --min-rate pins the rate: without it nmap reads the controller's
+    first-packet latency as loss and backs off to a few probes per second.
+    Rates stay <= 60 pps so a poll stays under the per-poll flow cap.
+    """
+    plan = [("1-1000", 30, 15), ("1001-2000", 60, 12), ("1-300", 10, 15),
+            ("2001-2600", 20, 12)]
+    for ports, rate, dur in plan:
+        h1.cmd(f"timeout {dur}s nmap -sS -Pn -n --max-retries 1 --min-rate {rate} --max-rate {rate} "
+               f"-p {ports} 10.0.0.2 > /dev/null 2>&1 || true")
+        time.sleep(1.0)
+
+
 def run_tcp_short_conn(h1, h2, **kwargs):
     """About 100 short TCP connections with tiny payloads at varied intervals."""
     h2.cmd("nc -l -k 5003 > /dev/null 2>&1 &")
@@ -217,7 +249,7 @@ def run_tcp_parallel_iperf3(h1, h2, **kwargs):
     """Parallel TCP streams via iperf3 (-P 4, 10s)."""
     h2.cmd("iperf3 -s -p 5202 > /dev/null 2>&1 &")
     time.sleep(1.0)
-    h1.cmd("iperf3 -c 10.0.0.2 -p 5202 -P 4 -t 10 > /dev/null 2>&1")
+    h1.cmd("timeout 25s iperf3 -c 10.0.0.2 -p 5202 -P 4 -t 10 --connect-timeout 3000 > /dev/null 2>&1")
     h2.cmd("pkill -f 'iperf3.*5202' || true")
 
 
@@ -263,7 +295,7 @@ def run_udp_iperf3_varied(h1, h2, **kwargs):
     time.sleep(1.0)
     bitrates = ["500k", "1M", "2M", "5M"]
     for br in bitrates:
-        h1.cmd(f"iperf3 -u -c 10.0.0.2 -p 5203 -b {br} -P 2 -t 3 > /dev/null 2>&1")
+        h1.cmd(f"timeout 15s iperf3 -u -c 10.0.0.2 -p 5203 -b {br} -P 2 -t 3 --connect-timeout 3000 > /dev/null 2>&1")
         time.sleep(0.3)
     h2.cmd("pkill -f 'iperf3.*5203' || true")
 
@@ -414,6 +446,15 @@ def get_all_scenarios() -> List[Scenario]:
             execute_fn=run_tcp_syn_flood_fixed,
         ),
         Scenario(
+            name="tcp_syn_flood_fixed_varied",
+            label="attack",
+            proto=6,
+            dst_port=None,  # ports 80, 443, 22, 8080
+            required_tools=["hping3"],
+            description="6 short fixed-src-port SYN floods (20/50/100 pps, varied ports)",
+            execute_fn=run_tcp_syn_flood_fixed_varied,
+        ),
+        Scenario(
             name="tcp_syn_flood_random",
             label="attack",
             proto=6,
@@ -439,6 +480,15 @@ def get_all_scenarios() -> List[Scenario]:
             required_tools=["nmap|hping3"],
             description="TCP port scan ports 1-100 (nmap or hping3)",
             execute_fn=run_port_scan,
+        ),
+        Scenario(
+            name="port_scan_varied",
+            label="attack",
+            proto=6,
+            dst_port=None,  # Scans multiple ports
+            required_tools=["nmap"],
+            description="4 SYN scans pinned at 10-60 pps over different port ranges (nmap)",
+            execute_fn=run_port_scan_varied,
         ),
     ]
 
@@ -526,7 +576,23 @@ class TrafficCollector:
             "pkill -f 'nmap' || true"
         )
         for host in (h1, h2):
-            if hasattr(host, 'cmd'):
+            # The timed-out worker thread is still blocked inside host.cmd(), so
+            # host.cmd() here would fail its "not waiting" assertion (silently,
+            # leaving every later scenario of the run broken). Kill through a
+            # separate process instead, then interrupt and drain the host shell
+            # so the next scenario can use it.
+            if hasattr(host, 'popen'):
+                try:
+                    host.popen(kill_cmd, shell=True).wait(timeout=10)
+                except Exception:
+                    pass
+            if getattr(host, 'waiting', False):
+                try:
+                    host.sendInt()
+                    host.waitOutput()
+                except Exception as e:
+                    logger.warning(f"[COLLECT] Could not reset shell of {getattr(host, 'name', host)}: {e}")
+            elif hasattr(host, 'cmd') and not hasattr(host, 'popen'):
                 try:
                     host.cmd(kill_cmd)
                 except Exception:
@@ -666,6 +732,7 @@ def main():
     parser.add_argument("--grace-seconds", type=float, default=10.0, help="Grace period in seconds for yield table matching (default: 10.0)")
     parser.add_argument("--scenarios", type=str, default=None, help="Comma-separated filter for scenario names")
     parser.add_argument("--only", type=str, choices=["all", "benign", "attack"], default="all", help="Filter scenarios by label: all, benign, or attack (default: all)")
+    parser.add_argument("--datapath", choices=["auto", "kernel", "user"], default="auto", help="Open vSwitch datapath (default: auto = kernel if the module is loaded, else user)")
     parser.add_argument("--dry-list", action="store_true", help="Print scenario plan and required tools without running")
 
     args = parser.parse_args()
@@ -692,8 +759,8 @@ def main():
     # Check for Mininet and root permissions
     try:
         from mininet.net import Mininet
-        from mininet.node import RemoteController, OVSKernelSwitch
-        from sdn.topology.basic_topology import BasicTopology
+        from mininet.node import RemoteController
+        from sdn.topology.basic_topology import BasicTopology, switch_class, prepare_hosts
     except ImportError as e:
         logger.error(
             f"Cannot import Mininet API ({e}). Ensure you are running with system python: "
@@ -708,11 +775,12 @@ def main():
     logger.info("Initializing Mininet BasicTopology...")
     topo = BasicTopology()
     controller = RemoteController("c0", ip="127.0.0.1", port=6633)
-    net = Mininet(topo=topo, controller=controller, switch=OVSKernelSwitch)
+    net = Mininet(topo=topo, controller=controller, switch=switch_class(args.datapath))
 
     try:
         logger.info("Starting Mininet network...")
         net.start()
+        prepare_hosts(net, args.datapath)
         h1 = net.get("h1")
         h2 = net.get("h2")
         logger.info(f"Network active: h1 ({h1.IP()}), h2 ({h2.IP()}). Allowing controller to discover...")

@@ -59,6 +59,10 @@ class ZeroTrustController(app_manager.OSKenApp):
         self.idle_timeout = self.config.get('flow', {}).get('idle_timeout_seconds', 10)
         
         self.mac_to_port = {}
+
+        # Which side of each connection spoke first (feeds the 'Is Reply' feature).
+        from sdn.features.direction import ConnectionDirectionTracker
+        self.direction_tracker = ConnectionDirectionTracker()
         
         # Initialize StatsMonitor
         self.stats_monitor = StatsMonitor(
@@ -197,6 +201,11 @@ class ZeroTrustController(app_manager.OSKenApp):
                 elif udp_pkt:
                     match_kwargs['udp_src'] = udp_pkt.src_port
                     match_kwargs['udp_dst'] = udp_pkt.dst_port
+
+                if tcp_pkt or udp_pkt:
+                    l4 = tcp_pkt or udp_pkt
+                    self.direction_tracker.note_flow(
+                        ip_pkt.src, ip_pkt.dst, ip_pkt.proto, l4.src_port, l4.dst_port)
             
             match = parser.OFPMatch(**match_kwargs)
             flow_mgr = FlowManager(datapath)

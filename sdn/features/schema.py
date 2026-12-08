@@ -1,7 +1,40 @@
-from dataclasses import dataclass, asdict
+from dataclasses import dataclass, asdict, fields
 from typing import Optional, Dict, Any, List, Tuple, ClassVar
 
+import json
+from pathlib import Path
+
 import pandas as pd
+
+# 7 per-flow features shared with InSDN (CICFlowMeter names, live units).
+INSDN_FEATURES: List[str] = [
+    'Protocol',
+    'Flow Duration',
+    'Tot Fwd Pkts',
+    'TotLen Fwd Pkts',
+    'Flow Byts/s',
+    'Flow Pkts/s',
+    'Fwd Pkt Len Mean',
+]
+# Per-source and direction features computed by the controller (live-trained models only).
+HOST_FEATURES: List[str] = ['Src Flow Count', 'Src Dst Port Count', 'Is Reply']
+LIVE_FEATURES: List[str] = INSDN_FEATURES + HOST_FEATURES
+
+
+def load_model_feature_names(models_dir) -> List[str]:
+    """Feature list the saved model was trained on (model_metadata.json 'features').
+
+    Falls back to the 7 InSDN features for artifacts saved without a list.
+    """
+    meta = Path(models_dir) / "model_metadata.json"
+    try:
+        with open(meta) as f:
+            names = json.load(f).get("features")
+        if names:
+            return list(names)
+    except (OSError, ValueError):
+        pass
+    return list(INSDN_FEATURES)
 
 
 @dataclass
@@ -34,6 +67,17 @@ class FlowFeatureRecord:
     packet_rate: float = 0.0
     byte_rate: float = 0.0
     avg_packet_size: float = 0.0
+
+    # Per-source context for the poll this record was taken in, computed by the
+    # stats monitor over every flow from the same ipv4_src that had new packets
+    # in the same poll. A single flow cannot tell one small packet apart from one
+    # packet of a flood; these two numbers can (a flood is many flows from one
+    # source, a scan is many destination ports from one source).
+    src_flow_count: int = 0
+    src_dst_port_count: int = 0
+    # 1 if this flow is the reply direction of a connection the other host
+    # started (its reverse 5-tuple reached the controller first).
+    is_reply: int = 0
 
     @property
     def flow_id(self) -> str:
@@ -78,49 +122,53 @@ class FlowFeatureRecord:
             float(self.avg_packet_size)
         ]
 
-    # ---- Canonical model feature interface (Phase 1) ----
-    # Exact column order the RF model was trained on (CIC-InSDN schema).
-    MODEL_FEATURE_NAMES: ClassVar[List[str]] = [
-        'Protocol',
-        'Flow Duration',
-        'Tot Fwd Pkts',
-        'TotLen Fwd Pkts',
-        'Flow Byts/s',
-        'Flow Pkts/s',
-        'Fwd Pkt Len Mean',
-    ]
+    # ---- Canonical model feature interface ----
+    # The 7 per-flow features shared with the InSDN schema (InSDN-trained models
+    # use exactly these, in this order).
+    MODEL_FEATURE_NAMES: ClassVar[List[str]] = list(INSDN_FEATURES)
 
-    def to_model_features(self) -> Tuple[pd.DataFrame, list]:
+    def feature_values(self) -> Dict[str, float]:
+        """All model features this record can provide, keyed by training column name.
+
+        Unit conversion: duration_sec -> microseconds (InSDN 'Flow Duration' unit).
         """
-        Build the canonical 7-feature vector the trained RF model expects.
+        return {
+            'Protocol': float(self.ip_proto if self.ip_proto else 0),
+            'Flow Duration': float(self.duration_sec * 1_000_000.0),
+            'Tot Fwd Pkts': float(self.packet_count),
+            'TotLen Fwd Pkts': float(self.byte_count),
+            'Flow Byts/s': float(self.byte_rate),
+            'Flow Pkts/s': float(self.packet_rate),
+            'Fwd Pkt Len Mean': float(self.avg_packet_size),
+            'Src Flow Count': float(self.src_flow_count),
+            'Src Dst Port Count': float(self.src_dst_port_count),
+            'Is Reply': float(self.is_reply),
+        }
 
-        Returns:
-            (X_raw, feature_list)
-            X_raw : pd.DataFrame with shape (1, 7) and correct column names
-            feature_list : plain Python list of the 7 raw values (for logging)
-
-        Unit conversions applied:
-            duration_sec → microseconds  (training data is in µs)
+    def to_model_features(self, feature_names: Optional[List[str]] = None) -> Tuple[pd.DataFrame, list]:
         """
-        duration_us = self.duration_sec * 1_000_000.0
-        feature_vector = [
-            float(self.ip_proto if self.ip_proto else 0),
-            float(duration_us),
-            float(self.packet_count),
-            float(self.byte_count),
-            float(self.byte_rate),
-            float(self.packet_rate),
-            float(self.avg_packet_size),
-        ]
-        X_raw = pd.DataFrame(
-            [feature_vector],
-            columns=self.MODEL_FEATURE_NAMES,
-        )
+        Build the feature vector for a trained model.
+
+        feature_names: the model's training columns, in order (from
+        model_metadata.json). Defaults to the 7 InSDN features.
+
+        Returns (X_raw, feature_list): a 1-row DataFrame with the model's
+        column names, and the same values as a plain list.
+        """
+        names = list(feature_names) if feature_names else self.MODEL_FEATURE_NAMES
+        values = self.feature_values()
+        missing = [n for n in names if n not in values]
+        if missing:
+            raise KeyError(f"Record cannot provide model features: {missing}")
+        feature_vector = [values[n] for n in names]
+        X_raw = pd.DataFrame([feature_vector], columns=names)
         return X_raw, feature_vector
 
     @classmethod
     def get_csv_headers(cls) -> list:
         """Returns the ordered list of field names for CSV export."""
-        headers = list(cls.__dataclass_fields__.keys())
+        # dataclasses.fields() skips ClassVar entries; __dataclass_fields__ does
+        # not, which used to put an empty 'MODEL_FEATURE_NAMES' column in the CSV.
+        headers = [f.name for f in fields(cls)]
         headers.append('flow_id')
         return headers

@@ -76,6 +76,9 @@ class StatsMonitor:
         # Set of flow keys seen in the *current* stats reply (used for cleanup)
         self._current_reply_keys: set = set()
         self._cycle_id: int = 0
+        # Parts of a multipart flow-stats reply that are still being received,
+        # per datapath id (see _collect_reply_parts).
+        self._pending_reply_parts: Dict[object, list] = {}
         self.skipped_flows_count: int = 0
 
         # Load and validate stats config
@@ -148,6 +151,11 @@ class StatsMonitor:
     # ------------------------------------------------------------------
     # Delta computation
     # ------------------------------------------------------------------
+    def _direction_tracker(self):
+        from sdn.features.direction import ConnectionDirectionTracker
+        tracker = getattr(self.app, 'direction_tracker', None)
+        return tracker if isinstance(tracker, ConnectionDirectionTracker) else None
+
     def _compute_delta(
         self, key: _FlowKey, stat
     ) -> Optional[Tuple[int, int, float]]:
@@ -200,6 +208,25 @@ class StatsMonitor:
 
         return (delta_pkts, delta_bytes, delta_dur)
 
+    def _collect_reply_parts(self, msg, ofproto):
+        """A switch splits a large flow-stats reply into several messages, all
+        but the last flagged OFPMPF_REPLY_MORE. Join them so one poll is one
+        cycle: handling each part separately bumped the cycle id several times
+        per poll (which reset per-cycle block confirmation and EMA history)
+        and dropped delta state for flows that were in the other parts.
+        Returns the full body, or None while parts are still arriving."""
+        more_flag = getattr(ofproto, 'OFPMPF_REPLY_MORE', 1)
+        flags = getattr(msg, 'flags', 0)
+        has_more = isinstance(flags, int) and isinstance(more_flag, int) and bool(flags & more_flag)
+        key = getattr(getattr(msg, 'datapath', None), 'id', None)
+        if not isinstance(key, (int, str)):
+            key = None
+        parts = self._pending_reply_parts.setdefault(key, [])
+        parts.extend(msg.body)
+        if has_more:
+            return None
+        return self._pending_reply_parts.pop(key)
+
     # ------------------------------------------------------------------
     # Main handler
     # ------------------------------------------------------------------
@@ -218,12 +245,16 @@ class StatsMonitor:
         datapath = msg.datapath
         ofproto = datapath.ofproto
 
+        body = self._collect_reply_parts(msg, ofproto)
+        if body is None:
+            return  # more parts of this poll's reply are still coming
+
         self._cycle_id += 1
         self._current_reply_keys.clear()
         enforced_ipv4_srcs = set()
         active_candidates = []
 
-        for stat in ev.msg.body:
+        for stat in body:
             # Demo-mode isolation rule: not an AI-pipeline flow and not AI enforcement.
             # Never scored, never fed to the trust lifecycle.
             if self.demo_rule_cookie is not None and getattr(stat, 'cookie', None) == self.demo_rule_cookie:
@@ -249,6 +280,21 @@ class StatsMonitor:
                 continue
 
             active_candidates.append((stat, delta, key))
+
+        # Per-source context for this poll, computed over ALL flows with new
+        # packets (before capping, so a flood's true size is counted): how many
+        # active flows each source has, and how many distinct destination
+        # (ip, port) pairs they target.
+        src_flows: dict = {}
+        src_targets: dict = {}
+        for stat, _delta, _key in active_candidates:
+            m = stat.match
+            src = m.get('ipv4_src')
+            if not src:
+                continue
+            dport = m.get('tcp_dst') or m.get('udp_dst') or 0
+            src_flows[src] = src_flows.get(src, 0) + 1
+            src_targets.setdefault(src, set()).add((m.get('ipv4_dst'), dport))
 
         # Capping: when reply has more flows with new packets, process top N by packet delta
         M = len(active_candidates)
@@ -277,6 +323,15 @@ class StatsMonitor:
             record = FeatureExtractor.extract_features(
                 datapath.id, stat, extra_packets=extra_pkts, extra_bytes=extra_bytes
             )
+            if record.ipv4_src:
+                record.src_flow_count = src_flows.get(record.ipv4_src, 0)
+                record.src_dst_port_count = len(src_targets.get(record.ipv4_src, ()))
+                tracker = self._direction_tracker()
+                if tracker is not None and record.ip_proto in (6, 17):
+                    sport = record.tcp_src if record.ip_proto == 6 else record.udp_src
+                    dport = record.tcp_dst if record.ip_proto == 6 else record.udp_dst
+                    record.is_reply = int(tracker.is_reply(
+                        record.ipv4_src, record.ipv4_dst, record.ip_proto, sport, dport))
             extracted_records.append(record)
             flow_items.append((record, stat, delta, key))
 
@@ -427,6 +482,10 @@ class StatsMonitor:
         for k in stale:
             del self._prev_stats[k]
             logger.debug(f"[STATS] Cleaned up tracking for expired flow: {k}")
+
+        tracker = self._direction_tracker()
+        if tracker is not None:
+            tracker.prune()
 
         # Record enforcement for the lifecycle state machine
         if hasattr(self, 'risk_engine'):

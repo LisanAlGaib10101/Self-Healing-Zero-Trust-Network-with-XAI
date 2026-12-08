@@ -80,3 +80,9 @@ frontend/.env.local
 *.bak
 *.tmp
 *.temp
+
+# ---------- Rotated / per-collection flow records ----------
+data/flow_records.old-schema-*.csv
+data/flow_records.before-live-*.csv
+ai/models/previous/
+config/config.yaml.collect_backup
