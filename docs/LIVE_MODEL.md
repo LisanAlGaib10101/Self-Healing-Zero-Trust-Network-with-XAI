@@ -29,7 +29,7 @@ The controller reads the feature list from `ai/models/model_metadata.json`, so a
 InSDN model (7 features) and a live model (10 features) both load without code changes.
 
 ## Training data
-`tools/collect_traffic.py` runs 12 benign and 5 attack scenarios between h1 and h2 and
+`tools/collect_traffic.py` runs 12 benign and 6 attack scenarios between h1 and h2 and
 writes their time windows to `data/labels_live/run_*.jsonl`; the controller records every
 flow to `data/flow_records.csv`. `ai/training/build_live_dataset.py` joins them:
 
@@ -40,7 +40,8 @@ flow to `data/flow_records.csv`. `ai/training/build_live_dataset.py` joins them:
 - the last run is the test split; the model is never evaluated on runs it trained on.
 
 `ai/training/train_live.py` trains a Random Forest with per-flow weights rescaled so
-both classes weigh the same, prints per-scenario results for the old and new model on
+both classes weigh the same and, inside each class, every scenario weighs the same (so
+a 1,200-flow flood does not drown out a port scan), prints per-scenario results for the old and new model on
 the held-out run, keeps the previous model in `ai/models/previous/`, and writes
 `reports/live_training_report.json`.
 

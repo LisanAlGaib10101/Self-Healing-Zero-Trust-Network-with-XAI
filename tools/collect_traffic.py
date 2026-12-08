@@ -220,12 +220,15 @@ def run_port_scan_varied(h1, h2, **kwargs):
 
     The plain port_scan is one short 80-port burst, which lands in one or two
     polls; a model trained only on that misses slower scans spread over many
-    polls. Rates stay <= 100 pps so a poll stays under the per-poll flow cap.
+    polls. --min-rate pins the rate: without it nmap reads the controller's
+    first-packet latency as loss and backs off to a few probes per second.
+    Rates stay <= 60 pps so a poll stays under the per-poll flow cap.
     """
-    plan = [("1-1000", 30, 15), ("1001-2000", 100, 12), ("1-200", 10, 15),
-            ("2001-2600", 60, 12)]
+    plan = [("1-1000", 30, 15), ("1001-2000", 60, 12), ("1-300", 10, 15),
+            ("2001-2600", 20, 12)]
     for ports, rate, dur in plan:
-        h1.cmd(f"timeout {dur}s nmap -sS -Pn -p {ports} --max-rate {rate} 10.0.0.2 > /dev/null 2>&1 || true")
+        h1.cmd(f"timeout {dur}s nmap -sS -Pn -n --max-retries 1 --min-rate {rate} --max-rate {rate} "
+               f"-p {ports} 10.0.0.2 > /dev/null 2>&1 || true")
         time.sleep(1.0)
 
 
@@ -484,7 +487,7 @@ def get_all_scenarios() -> List[Scenario]:
             proto=6,
             dst_port=None,  # Scans multiple ports
             required_tools=["nmap"],
-            description="4 SYN scans at 10-100 pps over different port ranges (nmap)",
+            description="4 SYN scans pinned at 10-60 pps over different port ranges (nmap)",
             execute_fn=run_port_scan_varied,
         ),
     ]
