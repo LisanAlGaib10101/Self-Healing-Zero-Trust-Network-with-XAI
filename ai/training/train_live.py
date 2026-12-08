@@ -58,14 +58,22 @@ def pick_features(df: pd.DataFrame) -> list:
 
 
 def training_weights(df: pd.DataFrame) -> np.ndarray:
-    """Per-flow weight, rescaled so both classes have the same total weight."""
+    """Per-flow weight, rescaled so both classes have the same total weight and,
+    inside each class, every scenario has the same total weight. Without the
+    scenario step a flood with ~1,200 flows per run drowns out a port scan with
+    ~80, and the model learns the scan only weakly."""
     w = df["sample_weight"].to_numpy(dtype=float) if "sample_weight" in df.columns else np.ones(len(df))
     y = df["label"].to_numpy()
-    out = w.copy()
+    groups = df["scenario"].to_numpy() if "scenario" in df.columns else np.zeros(len(df))
+    out = np.zeros(len(df), dtype=float)
     for cls in (0, 1):
-        total = w[y == cls].sum()
-        if total > 0:
-            out[y == cls] = w[y == cls] / total
+        in_cls = y == cls
+        scenarios = pd.unique(groups[in_cls])
+        for sc in scenarios:
+            m = in_cls & (groups == sc)
+            total = w[m].sum()
+            if total > 0:
+                out[m] = w[m] / (total * len(scenarios))
     return out * (len(df) / 2.0)
 
 

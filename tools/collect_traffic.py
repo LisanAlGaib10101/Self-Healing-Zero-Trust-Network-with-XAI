@@ -215,6 +215,20 @@ def run_port_scan(h1, h2, **kwargs):
         h1.cmd("timeout 20s hping3 --scan 1-80 -S 10.0.0.2 > /dev/null 2>&1 || true")
 
 
+def run_port_scan_varied(h1, h2, **kwargs):
+    """Several SYN scans with different rates and port ranges.
+
+    The plain port_scan is one short 80-port burst, which lands in one or two
+    polls; a model trained only on that misses slower scans spread over many
+    polls. Rates stay <= 100 pps so a poll stays under the per-poll flow cap.
+    """
+    plan = [("1-1000", 30, 15), ("1001-2000", 100, 12), ("1-200", 10, 15),
+            ("2001-2600", 60, 12)]
+    for ports, rate, dur in plan:
+        h1.cmd(f"timeout {dur}s nmap -sS -Pn -p {ports} --max-rate {rate} 10.0.0.2 > /dev/null 2>&1 || true")
+        time.sleep(1.0)
+
+
 def run_tcp_short_conn(h1, h2, **kwargs):
     """About 100 short TCP connections with tiny payloads at varied intervals."""
     h2.cmd("nc -l -k 5003 > /dev/null 2>&1 &")
@@ -463,6 +477,15 @@ def get_all_scenarios() -> List[Scenario]:
             required_tools=["nmap|hping3"],
             description="TCP port scan ports 1-100 (nmap or hping3)",
             execute_fn=run_port_scan,
+        ),
+        Scenario(
+            name="port_scan_varied",
+            label="attack",
+            proto=6,
+            dst_port=None,  # Scans multiple ports
+            required_tools=["nmap"],
+            description="4 SYN scans at 10-100 pps over different port ranges (nmap)",
+            execute_fn=run_port_scan_varied,
         ),
     ]
 
