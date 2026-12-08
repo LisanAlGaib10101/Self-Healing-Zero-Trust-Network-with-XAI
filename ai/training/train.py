@@ -118,12 +118,19 @@ def main():
     preprocessor.save(str(preprocessor_path))
     
     metadata = {
+        "source": "insdn",
+        # The live controller (RiskEngine -> ShapExplainer) loads the Random
+        # Forest (rf_intrusion_detector.joblib). The MLP is saved for comparison
+        # only; nothing in the live path loads it.
+        "model_type": "random_forest",
         "features": loader.live_features,
         "label_mapping": loader.label_mapping,
         "metrics": {
             "baseline": rf_metrics,
-            "neural_network": nn_metrics
-        }
+            "neural_network_not_used_live": nn_metrics
+        },
+        "note": ("InSDN-trained. Does not transfer to the Mininet lab network "
+                 "(see reports/live_training_report.json); use ai.training.train_live for the live model.")
     }
     
     with open(models_dir / "model_metadata.json", "w") as f:

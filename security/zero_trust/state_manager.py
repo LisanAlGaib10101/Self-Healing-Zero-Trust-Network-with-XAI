@@ -8,10 +8,27 @@ from security.zero_trust.models import LifecycleState
 logger = logging.getLogger(__name__)
 
 class StateManager:
+    HISTORY_MODES = ("accumulate", "ema")
+
     def __init__(self, rate_lambda: float = 0.05, penalty_alpha: float = 0.5, cleanup_timeout_seconds: int = 3600,
-                 clock: Optional[Callable[[], float]] = None):
+                 clock: Optional[Callable[[], float]] = None,
+                 history_mode: str = "accumulate", ema_beta: float = 0.3):
         self.rate_lambda = rate_lambda
         self.penalty_alpha = penalty_alpha
+        # history_mode:
+        #   "accumulate" (legacy): every cycle with AI > 0.5 ADDS penalty_alpha*AI,
+        #       capped at 1.0. A host that scores ~0.6-0.8 every poll saturates at
+        #       1.0 within ~2 polls, after which risk = 30 + 60*AI.
+        #   "ema": H is an exponential moving average of the per-cycle max AI
+        #       probability, H <- (1-beta)*H + beta*AI, so it tracks how risky the
+        #       host has typically looked instead of how many polls it was seen.
+        #   Both decay toward 0 with rate_lambda while the host is idle.
+        if history_mode not in self.HISTORY_MODES:
+            raise ValueError(f"zero_trust.history.mode must be one of {self.HISTORY_MODES}, got {history_mode!r}")
+        if not (0.0 < float(ema_beta) <= 1.0):
+            raise ValueError(f"zero_trust.history.ema_beta must be in (0, 1], got {ema_beta!r}")
+        self.history_mode = history_mode
+        self.ema_beta = float(ema_beta)
         self.cleanup_timeout_seconds = cleanup_timeout_seconds
         # Injectable time source so tests never need to sleep.
         self._clock: Callable[[], float] = clock or time.time
@@ -55,6 +72,10 @@ class StateManager:
         If cycle_id is provided, the history increment for an endpoint in one cycle
         totals penalty_alpha * (maximum AI probability seen in that cycle).
         """
+        if self.history_mode == "ema":
+            self._update_history_ema(eth_src, ai_probability, current_time, cycle_id)
+            return
+
         if cycle_id is None:
             h_current = self.get_historical_risk(eth_src, current_time)
             if ai_probability > 0.5:
@@ -91,6 +112,29 @@ class StateManager:
                     self._history[eth_src] = (h_new, current_time)
                     rec['applied_increment'] = target_inc
                 rec['max_ai'] = ai_probability
+
+    def _update_history_ema(self, eth_src: str, ai_probability: float, current_time: float,
+                            cycle_id: Optional[int]):
+        """EMA update. With cycle_id, one update per endpoint per cycle using the
+        cycle's maximum AI probability (several flows in one poll count once)."""
+        b = self.ema_beta
+        if cycle_id is None:
+            base = self.get_historical_risk(eth_src, current_time)
+            self._history[eth_src] = (min(1.0, max(0.0, (1 - b) * base + b * ai_probability)), current_time)
+            return
+        rec = self._cycle_history.get(eth_src)
+        if rec is None or rec['cycle_id'] != cycle_id:
+            base = self.get_historical_risk(eth_src, current_time)
+            self._cycle_history[eth_src] = {'cycle_id': cycle_id, 'base': base, 'max_ai': ai_probability,
+                                            'applied_increment': 0.0}
+            peak = ai_probability
+        else:
+            if ai_probability <= rec['max_ai']:
+                return
+            rec['max_ai'] = ai_probability
+            base = rec['base']
+            peak = ai_probability
+        self._history[eth_src] = (min(1.0, max(0.0, (1 - b) * base + b * peak)), current_time)
 
     def cleanup_stale_entries(self, current_time: float):
         """

@@ -42,8 +42,13 @@ MODEL_FEATURE_NAMES = [
     "Flow Pkts/s",
     "Fwd Pkt Len Mean",
 ]
+# Per-source context features (present in flow records written by the current
+# controller; 0 for records collected before they existed).
+HOST_FEATURE_NAMES = ["Src Flow Count", "Src Dst Port Count", "Is Reply"]
 
-OUTPUT_COLUMNS = MODEL_FEATURE_NAMES + [
+OUTPUT_COLUMNS = MODEL_FEATURE_NAMES + HOST_FEATURE_NAMES + [
+    "sample_weight",
+    "direction",
     "label",
     "scenario",
     "run_id",
@@ -137,6 +142,9 @@ def parse_flow_record_row(row: Dict[str, str], header_len: int) -> Optional[Dict
         pkt_rate = float(row.get("packet_rate", 0.0))
         byte_rate = float(row.get("byte_rate", 0.0))
         avg_pkt_size = float(row.get("avg_packet_size", 0.0))
+        src_flow_count = float(row.get("src_flow_count") or 0.0)
+        src_dst_port_count = float(row.get("src_dst_port_count") or 0.0)
+        is_reply = float(row.get("is_reply") or 0.0)
 
         flow_id = row.get("flow_id")
         if not flow_id:
@@ -164,6 +172,9 @@ def parse_flow_record_row(row: Dict[str, str], header_len: int) -> Optional[Dict
             "packet_rate": pkt_rate,
             "byte_rate": byte_rate,
             "avg_packet_size": avg_pkt_size,
+            "src_flow_count": src_flow_count,
+            "src_dst_port_count": src_dst_port_count,
+            "is_reply": is_reply,
             "flow_id": flow_id,
         }
     except Exception:
@@ -208,6 +219,14 @@ def read_flow_records(csv_path: Path) -> List[Dict[str, Any]]:
                 continue
             # If a row happens to be another header row appended later
             if row[0] == "timestamp":
+                continue
+
+            # Files written by the current controller have a correct named
+            # header (with src_flow_count etc.); read those by column name.
+            if has_named_header and "src_flow_count" in file_header:
+                parsed = parse_flow_record_row(dict(zip(file_header, row)), len(row))
+                if parsed is not None:
+                    records.append(parsed)
                 continue
 
             # Map row to dictionary
@@ -262,6 +281,33 @@ def match_flow_to_labels(
     return matches
 
 
+def match_reply_to_labels(
+    record: Dict[str, Any], labels: List[Dict[str, Any]], grace_seconds: float = 10.0
+) -> List[Dict[str, Any]]:
+    """Label entries for which this record is the REVERSE direction (dst -> src).
+
+    These are the victim's/server's replies (SYN-ACKs, RSTs, HTTP responses).
+    The live controller scores them too, so the model must see them. They are
+    always benign: the replying host is not the one attacking.
+    """
+    matches = []
+    r_ts = record["timestamp"]
+    r_proto = record["ip_proto"]
+    r_src_port = record["tcp_src"] if r_proto == 6 else record["udp_src"]
+    for lbl in labels:
+        if not (lbl["start_epoch"] <= r_ts <= lbl["end_epoch"] + grace_seconds):
+            continue
+        if lbl["src_ip"] != record["ipv4_dst"] or lbl["dst_ip"] != record["ipv4_src"]:
+            continue
+        if lbl["proto"] != r_proto:
+            continue
+        lbl_port = lbl.get("dst_port")
+        if lbl_port is not None and lbl_port != 0 and lbl_port != r_src_port:
+            continue
+        matches.append(lbl)
+    return matches
+
+
 def build_live_dataset(
     flow_records_path: str = "data/flow_records.csv",
     labels_dir_path: Union[str, Path, List[Union[str, Path]]] = "data/labels",
@@ -269,6 +315,7 @@ def build_live_dataset(
     grace_seconds: float = 10.0,
     min_rows: int = 30,
     max_rows_per_scenario_run: Optional[int] = None,
+    include_replies: bool = True,
 ) -> Dict[str, Any]:
     """
     Main pipeline to join flow records with labels, assign train/test splits,
@@ -369,6 +416,12 @@ def build_live_dataset(
             continue
 
         matches = match_flow_to_labels(r, labels, grace_seconds=grace_seconds)
+        direction = "forward"
+        if len(matches) == 0 and include_replies:
+            reply_matches = match_reply_to_labels(r, labels, grace_seconds=grace_seconds)
+            if reply_matches:
+                matches = reply_matches
+                direction = "reply"
         if len(matches) == 0:
             dropped_no_window += 1
             if in_any_window:
@@ -393,7 +446,7 @@ def build_live_dataset(
             # Convert Flow Duration from seconds to microseconds
             duration_us = r["duration_sec"] * 1_000_000.0
 
-            numeric_label = 1 if lbl["label"] == "attack" else 0
+            numeric_label = 1 if (lbl["label"] == "attack" and direction == "forward") else 0
             row = {
                 "Protocol": float(r["ip_proto"]),
                 "Flow Duration": float(duration_us),
@@ -402,8 +455,13 @@ def build_live_dataset(
                 "Flow Byts/s": float(r["byte_rate"]),
                 "Flow Pkts/s": float(r["packet_rate"]),
                 "Fwd Pkt Len Mean": float(r["avg_packet_size"]),
+                "Src Flow Count": float(r.get("src_flow_count", 0.0)),
+                "Src Dst Port Count": float(r.get("src_dst_port_count", 0.0)),
+                "Is Reply": float(r.get("is_reply", 0.0)),
+                "sample_weight": 1.0,
+                "direction": direction,
                 "label": numeric_label,
-                "scenario": lbl["scenario"],
+                "scenario": lbl["scenario"] if direction == "forward" else f"{lbl['scenario']}_reply",
                 "run_id": lbl["run_id"],
                 "flow_id": r["flow_id"],
                 "timestamp": r["timestamp"],
@@ -429,6 +487,15 @@ def build_live_dataset(
     # 4. Assign Split by Run
     for row in matched_rows:
         row["split"] = "test" if row["run_id"] in test_runs else "train"
+
+    # The controller writes a new cumulative snapshot of every active flow on
+    # every poll, so a long flow (a flood, an iperf3 transfer) appears many
+    # times. Weight each row 1/n so every FLOW counts once in training.
+    snapshots: Dict[Tuple[Any, str], int] = defaultdict(int)
+    for row in matched_rows:
+        snapshots[(row["run_id"], row["flow_id"])] += 1
+    for row in matched_rows:
+        row["sample_weight"] = 1.0 / snapshots[(row["run_id"], row["flow_id"])]
 
     # Validate that the train split contains attack rows
     train_attack_rows = sum(1 for r in matched_rows if r["split"] == "train" and r["label"] == 1)
@@ -599,6 +666,11 @@ def main():
         default=None,
         help="Maximum rows to retain per scenario per run (default: no cap)",
     )
+    parser.add_argument(
+        "--no-replies",
+        action="store_true",
+        help="Do not include reverse-direction (reply) flows as benign rows",
+    )
 
     args = parser.parse_args()
 
@@ -614,6 +686,7 @@ def main():
             grace_seconds=args.grace_seconds,
             min_rows=args.min_rows,
             max_rows_per_scenario_run=args.max_rows_per_scenario_run,
+            include_replies=not args.no_replies,
         )
     except Exception as e:
         logger.error(f"Dataset build failed: {e}")

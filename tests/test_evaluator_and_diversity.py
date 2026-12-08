@@ -233,11 +233,12 @@ class TestRunnerBenignDiversityAndOnlyFilter(unittest.TestCase):
             self.assertIn(name, scen_map)
             self.assertEqual(scen_map[name].label, "benign")
 
-        self.assertEqual(len(scenarios), 16)
+        self.assertEqual(len(scenarios), 17)
         benign_scenarios = [s for s in scenarios if s.label == "benign"]
         attack_scenarios = [s for s in scenarios if s.label == "attack"]
         self.assertEqual(len(benign_scenarios), 12)
-        self.assertEqual(len(attack_scenarios), 4)
+        self.assertEqual(len(attack_scenarios), 5)
+        self.assertIn("tcp_syn_flood_fixed_varied", scen_map)
 
     def test_only_benign_filter(self):
         collector = TrafficCollector(only="benign")
@@ -248,7 +249,7 @@ class TestRunnerBenignDiversityAndOnlyFilter(unittest.TestCase):
     def test_only_attack_filter(self):
         collector = TrafficCollector(only="attack")
         filtered = collector.filter_scenarios()
-        self.assertEqual(len(filtered), 4)
+        self.assertEqual(len(filtered), 5)
         self.assertTrue(all(s.label == "attack" for s in filtered))
 
     def test_only_benign_combined_with_scenarios_filter(self):

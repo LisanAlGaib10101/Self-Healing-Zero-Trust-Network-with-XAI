@@ -148,6 +148,11 @@ class StatsMonitor:
     # ------------------------------------------------------------------
     # Delta computation
     # ------------------------------------------------------------------
+    def _direction_tracker(self):
+        from sdn.features.direction import ConnectionDirectionTracker
+        tracker = getattr(self.app, 'direction_tracker', None)
+        return tracker if isinstance(tracker, ConnectionDirectionTracker) else None
+
     def _compute_delta(
         self, key: _FlowKey, stat
     ) -> Optional[Tuple[int, int, float]]:
@@ -250,6 +255,21 @@ class StatsMonitor:
 
             active_candidates.append((stat, delta, key))
 
+        # Per-source context for this poll, computed over ALL flows with new
+        # packets (before capping, so a flood's true size is counted): how many
+        # active flows each source has, and how many distinct destination
+        # (ip, port) pairs they target.
+        src_flows: dict = {}
+        src_targets: dict = {}
+        for stat, _delta, _key in active_candidates:
+            m = stat.match
+            src = m.get('ipv4_src')
+            if not src:
+                continue
+            dport = m.get('tcp_dst') or m.get('udp_dst') or 0
+            src_flows[src] = src_flows.get(src, 0) + 1
+            src_targets.setdefault(src, set()).add((m.get('ipv4_dst'), dport))
+
         # Capping: when reply has more flows with new packets, process top N by packet delta
         M = len(active_candidates)
         if M > self.max_flows_per_poll:
@@ -277,6 +297,15 @@ class StatsMonitor:
             record = FeatureExtractor.extract_features(
                 datapath.id, stat, extra_packets=extra_pkts, extra_bytes=extra_bytes
             )
+            if record.ipv4_src:
+                record.src_flow_count = src_flows.get(record.ipv4_src, 0)
+                record.src_dst_port_count = len(src_targets.get(record.ipv4_src, ()))
+                tracker = self._direction_tracker()
+                if tracker is not None and record.ip_proto in (6, 17):
+                    sport = record.tcp_src if record.ip_proto == 6 else record.udp_src
+                    dport = record.tcp_dst if record.ip_proto == 6 else record.udp_dst
+                    record.is_reply = int(tracker.is_reply(
+                        record.ipv4_src, record.ipv4_dst, record.ip_proto, sport, dport))
             extracted_records.append(record)
             flow_items.append((record, stat, delta, key))
 
@@ -427,6 +456,10 @@ class StatsMonitor:
         for k in stale:
             del self._prev_stats[k]
             logger.debug(f"[STATS] Cleaned up tracking for expired flow: {k}")
+
+        tracker = self._direction_tracker()
+        if tracker is not None:
+            tracker.prune()
 
         # Record enforcement for the lifecycle state machine
         if hasattr(self, 'risk_engine'):

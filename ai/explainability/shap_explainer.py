@@ -4,7 +4,7 @@ import pandas as pd
 import joblib
 import shap
 from pathlib import Path
-from sdn.features.schema import FlowFeatureRecord
+from sdn.features.schema import FlowFeatureRecord, load_model_feature_names
 
 logger = logging.getLogger(__name__)
 
@@ -31,15 +31,9 @@ class ShapExplainer:
         logger.info("Initializing SHAP TreeExplainer...")
         self.explainer = shap.TreeExplainer(self.model)
         
-        self.feature_names = [
-            'Protocol',
-            'Flow Duration',
-            'Tot Fwd Pkts',
-            'TotLen Fwd Pkts',
-            'Flow Byts/s',
-            'Flow Pkts/s',
-            'Fwd Pkt Len Mean'
-        ]
+        # Columns the saved model was trained on, in order (7 for an
+        # InSDN-trained model, 9 for a live-trained one).
+        self.feature_names = load_model_feature_names(self.models_dir)
         
         logger.info("SHAP Explainer successfully initialized.")
 
@@ -48,7 +42,7 @@ class ShapExplainer:
         Predicts and explains a single FlowFeatureRecord using SHAP.
         Returns the prediction, confidence, feature contributions, and a human-readable explanation.
         """
-        X_raw, _ = record.to_model_features()
+        X_raw, _ = record.to_model_features(self.feature_names)
         X_scaled = self.preprocessor.transform(X_raw)
         
         # 1. Prediction
@@ -118,9 +112,9 @@ class ShapExplainer:
         if X_scaled is None:
             vectors = []
             for r in records:
-                _, v = r.to_model_features()
+                _, v = r.to_model_features(self.feature_names)
                 vectors.append(v)
-            X_raw = pd.DataFrame(vectors, columns=FlowFeatureRecord.MODEL_FEATURE_NAMES)
+            X_raw = pd.DataFrame(vectors, columns=self.feature_names)
             X_scaled = self.preprocessor.transform(X_raw)
 
         if probabilities is None:

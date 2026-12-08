@@ -365,9 +365,11 @@ class TestRunnerTimeoutAndYieldTable(unittest.TestCase):
                 entry = json.loads(f.readline())
 
             self.assertEqual(entry["status"], "timed_out")
-            # Verify kill commands were issued to hosts
-            self.assertTrue(h1_mock.cmd.called)
-            self.assertTrue(h2_mock.cmd.called)
+            # Kill commands go through a separate process (the timed-out worker
+            # still holds the host shell), then the shell is interrupted/drained.
+            self.assertTrue(h1_mock.popen.called)
+            self.assertTrue(h2_mock.popen.called)
+            self.assertTrue(h1_mock.sendInt.called)
 
     def test_compute_and_print_run_yield(self):
         with tempfile.TemporaryDirectory() as tmpdir:

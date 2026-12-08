@@ -3,7 +3,7 @@ import logging
 import numpy as np
 import joblib
 from pathlib import Path
-from sdn.features.schema import FlowFeatureRecord
+from sdn.features.schema import FlowFeatureRecord, load_model_feature_names
 
 logger = logging.getLogger(__name__)
 
@@ -33,7 +33,7 @@ class IntrusionPredictor:
         Takes a single network flow record, applies preprocessing, and runs inference.
         """
         # Use canonical model feature extraction (Phase 1)
-        X_df, feature_vector = record.to_model_features()
+        X_df, feature_vector = record.to_model_features(load_model_feature_names(self.models_dir))
         
         # The preprocessor handles the DataFrame or we can use the numpy array
         # X_df is shape (1, 7)

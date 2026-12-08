@@ -58,6 +58,15 @@ security:
     # inside confirmation_window_seconds. 1 = immediate block (legacy behaviour).
     block_confirmations: 3
     confirmation_window_seconds: 30
+    # Historical risk H (30% of the score).
+    #   mode: ema        -> H is a moving average of each poll's max AI probability
+    #                       for the host: H = (1 - ema_beta) * H + ema_beta * AI.
+    #   mode: accumulate -> legacy: each poll with AI > 0.5 ADDS penalty_alpha * AI
+    #                       (capped at 1.0), so a host seen a few times saturates at
+    #                       H = 1.0 and the score becomes 30 + 60 * AI.
+    history:
+      mode: ema
+      ema_beta: 0.3
     decay:
       rate_lambda: 0.05
       penalty_alpha: 0.5
@@ -80,7 +89,11 @@ security:
     priority: 10
     hard_timeout_seconds: 60
     max_active_blocks: 100
-    block_scope: "five_tuple"
+    # five_tuple      -> drop one connection (src/dst IP + proto + both ports)
+    # src_dst_service -> drop src -> dst on that destination port
+    # src_host        -> quarantine the source: drop all IPv4 it sends (one rule per host;
+    #                    port-rotating floods/scans cannot get around it)
+    block_scope: "src_host"
 
 topology:
   hosts:

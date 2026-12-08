@@ -55,11 +55,15 @@ class RiskEngine:
         penalty_alpha = decay.get('penalty_alpha', 0.5)
         cleanup_timeout = decay.get('cleanup_timeout_seconds', 3600)
         
+        history = zt_config.get('history', {}) or {}
+        self.history_mode = history.get('mode', 'ema')
         self.state_manager = StateManager(
             rate_lambda=rate_lambda, 
             penalty_alpha=penalty_alpha, 
             cleanup_timeout_seconds=cleanup_timeout,
             clock=clock,
+            history_mode=self.history_mode,
+            ema_beta=history.get('ema_beta', 0.3),
         )
 
         # Continuous trust lifecycle (layered around the score; does not change it)
@@ -87,6 +91,7 @@ class RiskEngine:
             f"block_threshold={self.t_block} "
             f"monitor_threshold={self.t_monitor} "
             f"block_scope={self.block_scope} "
+            f"history_mode={self.history_mode} "
             f"dry_run={str(self.dry_run).lower()} "
             f"config={config_path}"
         )
@@ -165,6 +170,11 @@ class RiskEngine:
                 logger.info(f"[ZT-CONFIRM] endpoint {eth_src}: high-risk cycle {n}/{k}, block pending")
         return confirmed, (f"{n}/{k}" if k > 1 else None)
 
+    def _feature_names(self) -> List[str]:
+        """Training columns of the loaded model (7 InSDN or 9 live features)."""
+        names = getattr(self.explainer, 'feature_names', None)
+        return list(names) if isinstance(names, (list, tuple)) and names else list(FlowFeatureRecord.MODEL_FEATURE_NAMES)
+
     def _load_config(self, path: str) -> Dict[str, Any]:
         p = Path(path)
         if not p.exists():
@@ -183,7 +193,7 @@ class RiskEngine:
         # 1. Run basic inference without full SHAP extraction first
         # We reuse the SHAP explainer's preprocessor and model for consistency
         # However, we only need predict_proba initially.
-        X_raw, _ = record.to_model_features()
+        X_raw, _ = record.to_model_features(self._feature_names())
         X_scaled = self.explainer.preprocessor.transform(X_raw)
         
         probabilities = self.explainer.model.predict_proba(X_scaled)[0]
@@ -276,9 +286,9 @@ class RiskEngine:
         # 1. Batch vectorization and inference
         vectors = []
         for r in records:
-            _, feat_list = r.to_model_features()
+            _, feat_list = r.to_model_features(self._feature_names())
             vectors.append(feat_list)
-        X_raw = pd.DataFrame(vectors, columns=FlowFeatureRecord.MODEL_FEATURE_NAMES)
+        X_raw = pd.DataFrame(vectors, columns=self._feature_names())
         X_scaled = self.explainer.preprocessor.transform(X_raw)
         probabilities = self.explainer.model.predict_proba(X_scaled)
 

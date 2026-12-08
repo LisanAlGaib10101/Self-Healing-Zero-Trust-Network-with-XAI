@@ -19,6 +19,23 @@ class CSVStorage:
         self.file_path.parent.mkdir(parents=True, exist_ok=True)
         
         write_header = not self.file_path.exists() or self.file_path.stat().st_size == 0
+
+        if not write_header:
+            # Appending rows under a header with different columns silently
+            # misaligns every field. If the schema changed, move the old file
+            # aside and start a new one with the current header.
+            try:
+                with open(self.file_path, newline='') as f:
+                    existing = next(csv.reader(f), [])
+            except Exception:
+                existing = []
+            if existing != FlowFeatureRecord.get_csv_headers():
+                import time as _time
+                old = self.file_path.with_name(
+                    f"{self.file_path.stem}.old-schema-{int(_time.time())}{self.file_path.suffix}")
+                self.file_path.rename(old)
+                logger.warning(f"[STORAGE] {self.file_path.name} had an older column layout; moved it to {old.name}")
+                write_header = True
         
         if write_header:
             try:

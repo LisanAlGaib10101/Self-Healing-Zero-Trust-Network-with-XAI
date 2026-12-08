@@ -20,14 +20,17 @@ class DatasetLoader:
             'Fwd Pkt Len Mean'  # avg_packet_size
         ]
         
-        # Label mapping approved in Phase 4A
+        # InSDN numeric label codes. Verified against the class sizes in
+        # 48_features.csv, which match the InSDN paper's per-class counts:
+        # 1=121,942 (DDoS), 2=53,616 (DoS), 3=1,405 (BFA), 4=192 (Web),
+        # 5=98,129 (Probe), 6=164 (Botnet), 7=17 (U2R).
         self.label_mapping = {
             0: 'Normal',
             1: 'DDoS',
-            2: 'Probe',
-            3: 'DoS',
-            4: 'Brute Force',
-            5: 'Web Attack',
+            2: 'DoS',
+            3: 'Brute Force',
+            4: 'Web Attack',
+            5: 'Probe',
             6: 'Botnet',
             7: 'U2R / Exploitation'
         }
@@ -47,23 +50,24 @@ class DatasetLoader:
         df = pd.read_csv(self.filepath, low_memory=False)
         logger.info(f"Raw row count: {len(df)}")
         
-        # Duplicate/Ambiguous Row Handling
-        # 1. Identify ambiguous features (identical features, different labels)
-        feature_cols = [col for col in df.columns if col != 'Label']
-        label_counts = df.groupby(feature_cols)['Label'].nunique()
-        ambiguous_features = label_counts[label_counts > 1].index
-        
-        if len(ambiguous_features) > 0:
-            # Drop all rows that match these ambiguous feature vectors
-            # A fast way is to create a mask
-            mask = df.set_index(feature_cols).index.isin(ambiguous_features)
-            logger.info(f"Removing {mask.sum()} rows belonging to {len(ambiguous_features)} ambiguous feature groups.")
-            df = df[~mask]
-            
-        # 2. Drop exact duplicates
-        df = df.drop_duplicates()
+        missing_features = [f for f in self.live_features if f not in df.columns]
+        if missing_features:
+            raise ValueError(f"Dataset is missing required features: {missing_features}")
+
+        # Duplicate/ambiguous handling is done on the 7 features the model
+        # actually uses. De-duplicating on all 48 columns first (the old
+        # behaviour) left ~27k rows that are identical in the 7 used features,
+        # which leaked copies across the train/test split.
+        df = df[self.live_features + ['Label']]
+        df = df.assign(_binary=(df['Label'] > 0).astype(int))
+        conflict = df.groupby(self.live_features)['_binary'].transform('nunique') > 1
+        if conflict.any():
+            logger.info(f"Removing {int(conflict.sum())} rows whose 7-feature vector appears with both Normal and Attack labels.")
+            df = df[~conflict]
+        df = df.drop_duplicates(subset=self.live_features)
+        df = df.drop(columns=['_binary'])
         logger.info(f"Final clean row count: {len(df)}")
-        
+
         # Label mappings
         # Binary: 0 = Normal, 1-7 = Attack
         y_multi = df['Label'].copy()
@@ -71,12 +75,6 @@ class DatasetLoader:
         
         logger.info(f"Binary class distribution:\n{y_binary.value_counts()}")
         
-        # Feature Selection
-        # We enforce the exact 7 features required for live compatibility
-        missing_features = [f for f in self.live_features if f not in df.columns]
-        if missing_features:
-            raise ValueError(f"Dataset is missing required features: {missing_features}")
-            
         X = df[self.live_features].copy()
         
         return X, y_binary, y_multi
