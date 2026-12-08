@@ -362,6 +362,9 @@ class TestRunnerTimeoutAndYieldTable(unittest.TestCase):
     def test_runner_timeout_kills_processes_and_records_status(self):
         h1_mock = MagicMock()
         h2_mock = MagicMock()
+        for m in (h1_mock, h2_mock):
+            m.waiting = True
+            m.monitor.side_effect = lambda *a, _m=m, **k: setattr(_m, 'waiting', False)
 
         def hanging_scenario(h1, h2, **kwargs):
             time.sleep(0.05)
@@ -397,6 +400,17 @@ class TestRunnerTimeoutAndYieldTable(unittest.TestCase):
             self.assertTrue(h1_mock.popen.called)
             self.assertTrue(h2_mock.popen.called)
             self.assertTrue(h1_mock.sendInt.called)
+
+    def test_shell_reset_never_hangs(self):
+        """A host shell that never answers is given up on after the timeout."""
+        host = MagicMock()
+        host.name = "h1"
+        host.waiting = True            # monitor() never clears it
+        t0 = time.time()
+        TrafficCollector._reset_host_shell(host, timeout_s=0.3)
+        self.assertLess(time.time() - t0, 2.0)
+        self.assertFalse(host.waiting)
+        self.assertTrue(host.sendInt.called)
 
     def test_compute_and_print_run_yield(self):
         with tempfile.TemporaryDirectory() as tmpdir:

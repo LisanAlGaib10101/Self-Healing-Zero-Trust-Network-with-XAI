@@ -300,28 +300,44 @@ def run_udp_iperf3_varied(h1, h2, **kwargs):
     h2.cmd("pkill -f 'iperf3.*5203' || true")
 
 
+KEEPALIVE_CLIENT = """\
+import socket, threading, time
+
+def worker():
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        s.settimeout(5)
+        s.connect(("10.0.0.2", 5004))
+        for _ in range(5):
+            s.sendall(b"ping\\n")
+            time.sleep(3.5)
+        s.close()
+    except Exception:
+        pass
+
+threads = [threading.Thread(target=worker) for _ in range(15)]
+for t in threads:
+    t.start()
+for t in threads:
+    t.join()
+"""
+
+
 def run_tcp_idle_keepalive(h1, h2, **kwargs):
-    """TCP connections kept open ~20s sending a few bytes every 3-5s."""
+    """TCP connections kept open ~20s sending a few bytes every 3-5s.
+
+    The client is written to a file and run from there. It used to be passed
+    inline to `python3 -c` with embedded newlines, which was a syntax error
+    (the scenario always produced 0 rows) and sent a multi-line command to the
+    Mininet host shell, which can leave that shell out of step so the next
+    scenario's command never returns.
+    """
+    script = "/tmp/collect_keepalive_client.py"
+    with open(script, "w") as f:
+        f.write(KEEPALIVE_CLIENT)
     h2.cmd("nc -l -k 5004 > /dev/null 2>&1 &")
     time.sleep(1.0)
-    client_cmd = (
-        "python3 -c \""
-        "import socket, time, threading; "
-        "def worker():\n"
-        "    try:\n"
-        "        s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)\n"
-        "        s.connect(('10.0.0.2', 5004))\n"
-        "        for _ in range(5):\n"
-        "            s.sendall(b'ping\\n')\n"
-        "            time.sleep(3.5)\n"
-        "        s.close()\n"
-        "    except Exception:\n"
-        "        pass\n"
-        "threads = [threading.Thread(target=worker) for _ in range(15)]\n"
-        "[t.start() for t in threads]\n"
-        "[t.join() for t in threads]\" > /dev/null 2>&1"
-    )
-    h1.cmd(client_cmd)
+    h1.cmd(f"timeout 40s python3 {script} > /dev/null 2>&1")
     h2.cmd("pkill -f 'nc -l.*5004' || true")
 
 
@@ -587,16 +603,30 @@ class TrafficCollector:
                 except Exception:
                     pass
             if getattr(host, 'waiting', False):
-                try:
-                    host.sendInt()
-                    host.waitOutput()
-                except Exception as e:
-                    logger.warning(f"[COLLECT] Could not reset shell of {getattr(host, 'name', host)}: {e}")
+                self._reset_host_shell(host)
             elif hasattr(host, 'cmd') and not hasattr(host, 'popen'):
                 try:
                     host.cmd(kill_cmd)
                 except Exception:
                     pass
+
+    @staticmethod
+    def _reset_host_shell(host, timeout_s: float = 15.0):
+        """Interrupt the host shell and drain it, but never wait forever: an
+        unbounded waitOutput() here hung the whole collection when the shell
+        did not answer."""
+        name = getattr(host, 'name', host)
+        try:
+            host.sendInt()
+            deadline = time.time() + timeout_s
+            while getattr(host, 'waiting', False) and time.time() < deadline:
+                host.monitor(timeoutms=500)
+        except Exception as e:
+            logger.warning(f"[COLLECT] Could not reset shell of {name}: {e}")
+        if getattr(host, 'waiting', False):
+            logger.warning(f"[COLLECT] Shell of {name} did not respond after {timeout_s:.0f}s; "
+                           f"marking it free and continuing")
+            host.waiting = False
 
     def compute_and_print_run_yield(self, run_id: int, run_labels: List[Dict[str, Any]]) -> Dict[str, int]:
         """Counts flow_records.csv rows matching each scenario in run_id and prints yield table."""
