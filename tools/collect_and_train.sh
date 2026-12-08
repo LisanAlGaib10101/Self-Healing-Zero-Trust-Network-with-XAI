@@ -31,6 +31,8 @@ PY="${PY:-$ROOT/.venv/bin/python}"
 [ -x "$PY" ] || PY="$(command -v python3)"
 
 restore_dry_run() {
+  # Hand collector output back to the user even if the run was interrupted.
+  [ -d "$LABELS" ] && sudo -n chown -R "$USER": "$LABELS" 2>/dev/null || true
   if [ -f "$CONFIG.collect_backup" ]; then
     mv "$CONFIG.collect_backup" "$CONFIG"
     echo "Restored $CONFIG (self_healing.dry_run back to its previous value)."
@@ -57,7 +59,8 @@ sudo mn -c >/dev/null 2>&1 || true
 if [ -f data/flow_records.csv ]; then
   mv data/flow_records.csv "data/flow_records.before-live-$(date +%Y%m%d-%H%M%S).csv"
 fi
-rm -rf "$LABELS"
+# Label files from an interrupted run belong to root (the collector runs with sudo).
+sudo rm -rf "$LABELS"
 sudo env PYTHONPATH="$ROOT" python3 tools/collect_traffic.py \
   --runs "$RUNS" --out "$LABELS" --idle-gap 10
 sudo chown -R "$USER": "$LABELS" data/flow_records.csv 2>/dev/null || true
