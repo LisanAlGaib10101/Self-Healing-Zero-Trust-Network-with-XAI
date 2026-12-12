@@ -199,6 +199,34 @@ def get_mitigations(db: Session = Depends(get_db), limit: int = 50):
         results.append(item)
     return results
 
+ACTIVE_FLOW_WINDOW_SECONDS = 15.0
+
+
+@router.get("/stats")
+def get_stats(db: Session = Depends(get_db)):
+    """Dashboard counters over the whole database, not the last 50 records that
+    /flows and /events return.
+
+    active_flows:     distinct flows with a stats update in the last 15 s
+    analyzed_events:  every AI decision stored since the last reset
+    blocks_applied:   DROP rules actually installed (status APPLIED), so one
+                      quarantined host counts once, not once per flow decision
+    """
+    import time as _time
+    cutoff = _time.time() - ACTIVE_FLOW_WINDOW_SECONDS
+    active_flows = (db.query(sqlalchemy.func.count(sqlalchemy.distinct(database.FlowModel.flow_id)))
+                    .filter(database.FlowModel.timestamp >= cutoff).scalar() or 0)
+    analyzed_events = db.query(sqlalchemy.func.count(database.SecurityEventModel.id)).scalar() or 0
+    blocks_applied = (db.query(sqlalchemy.func.count(database.MitigationModel.id))
+                      .filter(database.MitigationModel.status == "APPLIED").scalar() or 0)
+    return {
+        "active_flows": int(active_flows),
+        "analyzed_events": int(analyzed_events),
+        "blocks_applied": int(blocks_applied),
+        "active_flow_window_seconds": ACTIVE_FLOW_WINDOW_SECONDS,
+    }
+
+
 @router.get("/demo/events")
 def get_demo_events():
     """Returns in-memory history of three-tier rule events (RULE_TRUSTED, RULE_MONITOR, DEMO_DETECTION)."""

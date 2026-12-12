@@ -174,6 +174,20 @@ class TestSelfHealingEngine(unittest.TestCase):
         self.assertEqual(second.status, "IGNORED_DUPLICATE")
         self.assertEqual(self.mock_flow_mgr.drop_flow.call_count, 1)
 
+    @patch('security.self_healing.engine.FlowManager')
+    def test_src_host_action_reports_all_traffic(self, mock_fm_cls):
+        """A host quarantine is reported without the triggering flow's dst/proto/ports."""
+        mock_fm_cls.return_value = self.mock_flow_mgr
+        self.engine.block_scope = "src_host"
+        for status in ("APPLIED", "IGNORED_DUPLICATE"):
+            action = self.engine.mitigate(self.mock_datapath, self._make_decision(), self._make_record(proto=6))
+            self.assertEqual(action.status, status)
+            self.assertEqual(action.ipv4_src, "10.0.0.1")
+            self.assertIsNone(action.ipv4_dst)
+            self.assertIsNone(action.ip_proto)
+            self.assertIsNone(action.tcp_dst)
+            self.assertEqual(action.eth_dst, "")
+
     def test_src_host_is_a_valid_scope(self):
         self.assertEqual(SelfHealingEngine._validate_block_scope("src_host"), "src_host")
 

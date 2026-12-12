@@ -62,6 +62,8 @@ export default function MitigationPanel({ mitigations = [], now: nowProp }) {
               : 0;
             const proto = PROTO_MAP[m.ip_proto] || (m.ip_proto != null ? `Proto ${m.ip_proto}` : null);
             const ports = portsLabel(m);
+            // src_host quarantine: no destination, protocol or ports recorded.
+            const hostDrop = !m.ipv4_dst && m.ip_proto == null && !ports;
 
             return (
               <div key={m.id ?? `${m.timestamp}-${i}`} className="mitigation-item active">
@@ -81,6 +83,7 @@ export default function MitigationPanel({ mitigations = [], now: nowProp }) {
                 </p>
 
                 <div className="mitigation-meta">
+                  {hostDrop && <span className="chip">All traffic from host</span>}
                   {proto && <span className="chip">{proto}</span>}
                   {ports && <span className="chip mono">Ports {ports}</span>}
                   <span className="chip">Timeout {m.hard_timeout}s</span>
