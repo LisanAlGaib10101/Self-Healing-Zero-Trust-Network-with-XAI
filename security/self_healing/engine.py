@@ -140,14 +140,8 @@ class SelfHealingEngine:
                 timestamp=current_time,
                 datapath_id=datapath.id,
                 eth_src=record.eth_src,
-                eth_dst=record.eth_dst,
                 ipv4_src=record.ipv4_src,
-                ipv4_dst=record.ipv4_dst,
-                ip_proto=record.ip_proto,
-                tcp_src=match_kwargs.get('tcp_src'),
-                tcp_dst=match_kwargs.get('tcp_dst'),
-                udp_src=match_kwargs.get('udp_src'),
-                udp_dst=match_kwargs.get('udp_dst'),
+                **self._scope_fields(record, match_kwargs),
                 risk_score=decision.final_risk_score,
                 priority=self.priority,
                 hard_timeout=self.hard_timeout,
@@ -180,14 +174,8 @@ class SelfHealingEngine:
             timestamp=current_time,
             datapath_id=datapath.id,
             eth_src=record.eth_src,
-            eth_dst=record.eth_dst,
             ipv4_src=record.ipv4_src,
-            ipv4_dst=record.ipv4_dst,
-            ip_proto=record.ip_proto,
-            tcp_src=match_kwargs.get('tcp_src'),
-            tcp_dst=match_kwargs.get('tcp_dst'),
-            udp_src=match_kwargs.get('udp_src'),
-            udp_dst=match_kwargs.get('udp_dst'),
+            **self._scope_fields(record, match_kwargs),
             risk_score=decision.final_risk_score,
             priority=self.priority,
             hard_timeout=self.hard_timeout,
@@ -205,19 +193,29 @@ class SelfHealingEngine:
         
         return action
 
+    def _scope_fields(self, record: FlowFeatureRecord, match_kwargs: Optional[dict] = None) -> dict:
+        """Destination/protocol/port fields to report for a mitigation.
+
+        A src_host block drops everything the host sends, so it is reported with
+        no destination, protocol or ports (the dashboard shows "All traffic")
+        instead of the one flow that happened to trigger it."""
+        if self.block_scope == "src_host":
+            return dict(eth_dst="", ipv4_dst=None, ip_proto=None,
+                        tcp_src=None, tcp_dst=None, udp_src=None, udp_dst=None)
+        src = match_kwargs if match_kwargs is not None else {
+            'tcp_src': record.tcp_src, 'tcp_dst': record.tcp_dst,
+            'udp_src': record.udp_src, 'udp_dst': record.udp_dst}
+        return dict(eth_dst=record.eth_dst, ipv4_dst=record.ipv4_dst, ip_proto=record.ip_proto,
+                    tcp_src=src.get('tcp_src'), tcp_dst=src.get('tcp_dst'),
+                    udp_src=src.get('udp_src'), udp_dst=src.get('udp_dst'))
+
     def _create_rejected_action(self, datapath_id: int, decision: SecurityDecision, record: FlowFeatureRecord, status: str, reason: str) -> MitigationAction:
         return MitigationAction(
             timestamp=time.time(),
             datapath_id=datapath_id,
             eth_src=record.eth_src,
-            eth_dst=record.eth_dst,
             ipv4_src=record.ipv4_src,
-            ipv4_dst=record.ipv4_dst,
-            ip_proto=record.ip_proto,
-            tcp_src=record.tcp_src,
-            tcp_dst=record.tcp_dst,
-            udp_src=record.udp_src,
-            udp_dst=record.udp_dst,
+            **self._scope_fields(record),
             risk_score=decision.final_risk_score,
             priority=self.priority,
             hard_timeout=self.hard_timeout,

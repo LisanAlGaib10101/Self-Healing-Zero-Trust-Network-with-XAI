@@ -459,7 +459,12 @@ class StatsMonitor:
                                 "reason": mitigation.reason,
                                 "status": mitigation.status
                             }
-                            self.event_dispatcher.dispatch("MITIGATION", mitigation_dict)
+                            # A duplicate means the rule is already on the switch. Every
+                            # later flow of a blocked host produces one, and publishing
+                            # them pushed the real APPLIED record out of the dashboard's
+                            # newest-50 list, so Active Mitigations read 0 during a block.
+                            if mitigation.status != "IGNORED_DUPLICATE":
+                                self.event_dispatcher.dispatch("MITIGATION", mitigation_dict)
 
                             m_snap, m_changed = self.risk_engine.record_mitigation(
                                 mitigation.eth_src, mitigation.ipv4_src, mitigation.status,

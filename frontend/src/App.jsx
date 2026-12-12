@@ -60,6 +60,19 @@ function App() {
   // countdowns, topology block state) re-evaluate every second even when no
   // new SSE data arrives.
   const [now, setNow] = useState(() => Date.now() / 1000);
+  // Whole-database counters from /api/stats. The flow/event lists above only
+  // hold the newest 50 records, so their lengths are not real totals.
+  const [stats, setStats] = useState(null);
+
+  useEffect(() => {
+    const load = () => fetch('http://127.0.0.1:8000/api/stats')
+      .then(r => r.json())
+      .then(setStats)
+      .catch(() => {});
+    load();
+    const timer = setInterval(load, 2000);
+    return () => clearInterval(timer);
+  }, []);
 
   useEffect(() => {
     const timer = setInterval(() => setNow(Date.now() / 1000), 1000);
@@ -222,21 +235,21 @@ function App() {
             <Activity className="icon text-blue" />
             <div className="kpi-info">
               <h3>Active Flows</h3>
-              <p>{flows.length}</p>
+              <p>{stats ? stats.active_flows : flows.length}</p>
             </div>
           </div>
           <div className="card kpi">
             <Shield className="icon text-yellow" />
             <div className="kpi-info">
               <h3>Analyzed Events</h3>
-              <p>{events.length}</p>
+              <p>{stats ? stats.analyzed_events : events.length}</p>
             </div>
           </div>
           <div className="card kpi">
             <ShieldAlert className="icon text-red" />
             <div className="kpi-info">
-              <h3>BLOCK Events</h3>
-              <p>{recentThreats}</p>
+              <h3>Blocks Applied</h3>
+              <p>{stats ? stats.blocks_applied + activeDemoBlocks : recentThreats}</p>
             </div>
           </div>
           <div
