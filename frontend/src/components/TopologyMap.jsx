@@ -1,15 +1,29 @@
 import React, { useState, useEffect, useMemo } from 'react';
-import ReactFlow, { Background, Controls, MarkerType, useNodesState, useEdgesState } from 'reactflow';
+import ReactFlow, { Background, Controls, MarkerType, Panel, useNodesState, useEdgesState } from 'reactflow';
 import 'reactflow/dist/style.css';
 
 export default function TopologyMap({ mitigations, lifecycles = {}, now: nowProp }) {
   const [topologyConfig, setTopologyConfig] = useState(null);
 
+  // Poll the topology so the map follows Mininet: the controller reports the
+  // switch's ports and the hosts seen on them (source "live"); while no
+  // controller is reporting, the backend falls back to config.yaml.
   useEffect(() => {
-    fetch('http://127.0.0.1:8000/api/topology')
+    let lastKey = null;
+    const load = () => fetch('http://127.0.0.1:8000/api/topology')
       .then(r => r.json())
-      .then(d => setTopologyConfig(d))
+      .then(d => {
+        const { timestamp, ...rest } = d || {};
+        const key = JSON.stringify(rest);
+        if (key !== lastKey) {
+          lastKey = key;
+          setTopologyConfig(d);
+        }
+      })
       .catch(e => console.error("Failed to load topology:", e));
+    load();
+    const timer = setInterval(load, 3000);
+    return () => clearInterval(timer);
   }, []);
 
   // Sorted, comma-joined list of currently blocked IPs. Using a string key keeps
@@ -34,20 +48,26 @@ export default function TopologyMap({ mitigations, lifecycles = {}, now: nowProp
       return { nodes: [], edges: [] };
     }
 
+    const isLive = topologyConfig.source === 'live';
     const switchId = topologyConfig.switch || 's1';
+    if (isLive && !topologyConfig.switch) {
+      return { nodes: [], edges: [] };
+    }
 
-    // Hosts from config, plus any host the controller has reported on
-    // (lifecycle or mitigation) that the config does not list, so a new
-    // attacker such as h3 still shows up on the map.
     const hosts = [...topologyConfig.hosts];
-    const known = new Set(hosts.map(h => h.ip));
-    const seen = [...Object.keys(lifecycles), ...mitigations.map(m => m.ipv4_src)]
-      .filter(ip => ip && !known.has(ip));
-    [...new Set(seen)].sort().forEach(ip => {
-      const last = ip.split('.').pop();
-      hosts.push({ id: `h${last}`, ip });
-      known.add(ip);
-    });
+    if (!isLive) {
+      // Config fallback only: also show any host the controller has reported
+      // on that config.yaml does not list. In live mode the switch's own port
+      // list is the source of truth.
+      const known = new Set(hosts.map(h => h.ip));
+      const seen = [...Object.keys(lifecycles), ...mitigations.map(m => m.ipv4_src)]
+        .filter(ip => ip && !known.has(ip));
+      [...new Set(seen)].sort().forEach(ip => {
+        const last = ip.split('.').pop();
+        hosts.push({ id: `h${last}`, ip });
+        known.add(ip);
+      });
+    }
     const numHosts = hosts.length;
     
     const generatedNodes = [];
@@ -68,9 +88,11 @@ export default function TopologyMap({ mitigations, lifecycles = {}, now: nowProp
       // though its lifecycle has already moved on to RECOVERY_MONITORING
       // (the engine does that as soon as the rule is installed). Otherwise
       // use the lifecycle state.
-      const state = activeBlockedIps.has(host.ip) ? 'BLOCKED' : (lifecycles[host.ip] || 'TRUSTED');
+      const state = !host.ip ? 'UNKNOWN'
+        : activeBlockedIps.has(host.ip) ? 'BLOCKED' : (lifecycles[host.ip] || 'TRUSTED');
       const isBlocked = state === 'BLOCKED';
       const isRecovery = state === 'RECOVERY_MONITORING';
+      const idle = state === 'UNKNOWN';
       
       // Hosts spread evenly in a row below the switch.
       const spacing = 180;
@@ -98,7 +120,7 @@ export default function TopologyMap({ mitigations, lifecycles = {}, now: nowProp
       generatedNodes.push({
         id: host.id,
         position: { x: xPos, y: yPos },
-        data: { label: `Host ${host.id.replace('h', '')}\n(${host.ip})${statusLabel}` },
+        data: { label: `Host ${host.id.replace(/^.*h/, '')}\n(${host.ip || 'no traffic yet'})${statusLabel}` },
         sourcePosition: 'top',
         targetPosition: 'bottom',
         style: { background: bg, color: '#fff', border, borderRadius: '4px', whiteSpace: 'pre-line' }
@@ -109,11 +131,11 @@ export default function TopologyMap({ mitigations, lifecycles = {}, now: nowProp
         source: host.id,
         target: switchId,
         type: 'smoothstep',
-        animated: !isBlocked,
-        style: { stroke: isBlocked ? '#ef4444' : (isRecovery ? '#f59e0b' : '#10b981'), strokeWidth: 2 },
+        animated: !isBlocked && !idle,
+        style: { stroke: isBlocked ? '#ef4444' : (isRecovery ? '#f59e0b' : (idle ? '#64748b' : '#10b981')), strokeWidth: 2 },
         markerEnd: {
           type: MarkerType.ArrowClosed,
-          color: isBlocked ? '#ef4444' : (isRecovery ? '#f59e0b' : '#10b981'),
+          color: isBlocked ? '#ef4444' : (isRecovery ? '#f59e0b' : (idle ? '#64748b' : '#10b981')),
         }
       });
     });
@@ -143,6 +165,16 @@ export default function TopologyMap({ mitigations, lifecycles = {}, now: nowProp
   if (!topologyConfig) {
     return <div style={{ padding: '20px', textAlign: 'center', color: '#aaa' }}>Loading topology...</div>;
   }
+  if (topologyConfig.source === 'live' && !topologyConfig.switch) {
+    return (
+      <div style={{ padding: '20px', textAlign: 'center', color: '#aaa' }}>
+        Controller is running, waiting for the Mininet switch to connect...
+      </div>
+    );
+  }
+  const sourceNote = topologyConfig.source === 'live'
+    ? `Live from switch · ${topologyConfig.hosts.length} host${topologyConfig.hosts.length === 1 ? '' : 's'}`
+    : 'From config.yaml (controller not reporting)';
 
   return (
     <ReactFlow
@@ -159,6 +191,7 @@ export default function TopologyMap({ mitigations, lifecycles = {}, now: nowProp
     >
       <Background color="#333" gap={16} />
       <Controls />
+      <Panel position="top-right" style={{ color: '#94a3b8', fontSize: '12px' }}>{sourceNote}</Panel>
     </ReactFlow>
   );
 }
