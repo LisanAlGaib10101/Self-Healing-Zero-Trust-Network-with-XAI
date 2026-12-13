@@ -25,6 +25,7 @@ from os_ken.lib.packet import packet
 from os_ken.lib.packet import ethernet
 from os_ken.lib.packet import ether_types
 from os_ken.lib.packet import ipv4
+from os_ken.lib.packet import arp
 from os_ken.lib.packet import tcp
 from os_ken.lib.packet import udp
 from os_ken.lib.packet import in_proto
@@ -32,6 +33,7 @@ from os_ken.lib.packet import in_proto
 from config.config import load_config
 from sdn.controller.flow_manager import FlowManager
 from sdn.controller.stats_monitor import StatsMonitor
+from sdn.controller.topology_tracker import TopologyTracker
 from sdn.controller.demo_mode import DemoConfig, DemoConfigError, DemoIsolation, load_demo_config
 from os_ken.lib import hub
 
@@ -59,6 +61,11 @@ class ZeroTrustController(app_manager.OSKenApp):
         self.idle_timeout = self.config.get('flow', {}).get('idle_timeout_seconds', 10)
         
         self.mac_to_port = {}
+
+        # Live topology for the dashboard map (switch ports + hosts seen on them).
+        self.topology = TopologyTracker()
+        self.topology_resend_seconds = 10
+        hub.spawn(self._topology_heartbeat)
 
         # Which side of each connection spoke first (feeds the 'Is Reply' feature).
         from sdn.features.direction import ConnectionDirectionTracker
@@ -107,18 +114,64 @@ class ZeroTrustController(app_manager.OSKenApp):
             sm.event_dispatcher = EventDispatcher()
         sm.event_dispatcher.dispatch(event_type, data)
 
+    # ---- live topology ---------------------------------------------------
+    def _publish_topology(self):
+        snap = self.topology.snapshot()
+        self._demo_publish("TOPOLOGY", snap)
+
+    def _topology_heartbeat(self):
+        # Re-send the topology periodically so a backend started after the
+        # controller (or restarted) still gets it, and so the backend can tell
+        # when the controller has stopped.
+        while True:
+            hub.sleep(self.topology_resend_seconds)
+            try:
+                self._publish_topology()
+            except Exception as e:
+                self.logger.debug(f"[TOPOLOGY] heartbeat failed: {e}")
+
+    def _request_port_desc(self, datapath):
+        parser = datapath.ofproto_parser
+        datapath.send_msg(parser.OFPPortDescStatsRequest(datapath, 0))
+
+    @set_ev_cls(ofp_event.EventOFPPortDescStatsReply, MAIN_DISPATCHER)
+    def _port_desc_reply_handler(self, ev):
+        dpid = ev.msg.datapath.id
+        if self.topology.set_ports(dpid, ev.msg.body):
+            snap = self.topology.snapshot()
+            self.logger.info(
+                f"[TOPOLOGY] dpid={dpid}: {len([h for h in snap['hosts'] if h['switch'] == f's{dpid}'])} host port(s)")
+            self._publish_topology()
+
+    @set_ev_cls(ofp_event.EventOFPPortStatus, MAIN_DISPATCHER)
+    def _port_status_handler(self, ev):
+        msg = ev.msg
+        dpid = msg.datapath.id
+        ofp = msg.datapath.ofproto
+        if msg.reason == ofp.OFPPR_DELETE:
+            changed = self.topology.port_deleted(dpid, msg.desc.port_no)
+        else:
+            changed = self.topology.port_added_or_modified(dpid, msg.desc)
+        if changed:
+            self.logger.info(f"[TOPOLOGY] dpid={dpid} port {msg.desc.port_no} reason={msg.reason}")
+            self._publish_topology()
+
     @set_ev_cls(ofp_event.EventOFPStateChange, [MAIN_DISPATCHER, DEAD_DISPATCHER])
     def _state_change_handler(self, ev):
         datapath = ev.datapath
         if ev.state == MAIN_DISPATCHER:
             self.logger.info(f"[CONTROLLER] Switch connected: dpid={datapath.id}")
             self.stats_monitor.register_datapath(datapath)
+            self.topology.switch_connected(datapath.id)
+            self._request_port_desc(datapath)
         elif ev.state == DEAD_DISPATCHER:
             if datapath.id is None:
                 return
             if datapath.id in self.stats_monitor.datapaths:
                 self.logger.info(f"[CONTROLLER] Switch disconnected: dpid={datapath.id}")
                 self.stats_monitor.unregister_datapath(datapath)
+            if self.topology.switch_disconnected(datapath.id):
+                self._publish_topology()
 
     @set_ev_cls(ofp_event.EventOFPSwitchFeatures, CONFIG_DISPATCHER)
     def switch_features_handler(self, ev):
@@ -162,6 +215,16 @@ class ZeroTrustController(app_manager.OSKenApp):
         src = eth.src
 
         dpid = datapath.id
+
+        # Live topology: note which MAC/IP lives behind this port.
+        arp_pkt = pkt.get_protocol(arp.arp)
+        ip_seen = pkt.get_protocol(ipv4.ipv4)
+        if arp_pkt is not None:
+            learned = self.topology.learn_host(dpid, in_port, arp_pkt.src_mac, arp_pkt.src_ip, authoritative=True)
+        else:
+            learned = self.topology.learn_host(dpid, in_port, src, ip_seen.src if ip_seen else None)
+        if learned:
+            self._publish_topology()
         self.mac_to_port.setdefault(dpid, {})
 
         # Learn the MAC address to avoid FLOOD next time.

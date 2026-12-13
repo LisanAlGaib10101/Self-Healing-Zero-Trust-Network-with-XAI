@@ -1,5 +1,6 @@
 from collections import deque
 import logging
+import time
 from fastapi import APIRouter, Depends, Request, HTTPException
 from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
@@ -125,6 +126,12 @@ async def ingest_event(event: schemas.IngestEvent, request: Request, db: Session
                     mitigation_payload[key] = data.get(key)
             await sse_manager.broadcast("mitigation", mitigation_payload)
             
+        elif event.type == "TOPOLOGY":
+            # Live topology from the controller (switch ports + hosts seen on them).
+            _live_topology["data"] = dict(event.data)
+            _live_topology["received_at"] = time.time()
+            await sse_manager.broadcast("topology", get_topology())
+
         elif event.type == "LIFECYCLE":
             # Lifecycle events are ephemeral/continuous, so we just broadcast them directly
             # without necessarily storing them in a new SQL table for the prototype.
@@ -251,12 +258,31 @@ def reset_database(db: Session = Depends(get_db)):
         logger.error(f"Database reset failed: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
+# Last topology the controller reported. The controller re-sends it every
+# 10 s, so a report older than LIVE_TOPOLOGY_MAX_AGE_SECONDS means the
+# controller is no longer running.
+LIVE_TOPOLOGY_MAX_AGE_SECONDS = 30.0
+_live_topology = {"data": None, "received_at": 0.0}
+
+
 @router.get("/topology")
 def get_topology():
+    """Topology for the dashboard map.
+
+    Live (source="live"): what the controller sees on the switch right now, so
+    the map follows however many hosts Mininet was started with.
+    Fallback (source="config"): the static list in config.yaml, used only while
+    no controller is reporting.
+    """
+    live = _live_topology["data"]
+    if live is not None and time.time() - _live_topology["received_at"] <= LIVE_TOPOLOGY_MAX_AGE_SECONDS:
+        return live
     try:
         from config.config import load_config
         config = load_config()
-        return config.get("topology", {"hosts": [], "switch": "s1"})
+        topo = dict(config.get("topology", {"hosts": [], "switch": "s1"}))
     except Exception as e:
         logger.error(f"Failed to load topology config: {e}")
-        return {"hosts": [], "switch": "s1"}
+        topo = {"hosts": [], "switch": "s1"}
+    topo["source"] = "config"
+    return topo

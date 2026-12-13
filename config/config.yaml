@@ -98,6 +98,8 @@ security:
     #                    port-rotating floods/scans cannot get around it)
     block_scope: "src_host"
 
+# Fallback for the dashboard map, used only while no controller is reporting.
+# With the controller running, the map shows the hosts on the live switch.
 topology:
   hosts:
     - id: "h1"
