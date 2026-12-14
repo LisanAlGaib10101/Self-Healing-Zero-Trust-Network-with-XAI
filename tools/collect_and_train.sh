@@ -35,7 +35,7 @@ restore_dry_run() {
   [ -d "$LABELS" ] && sudo -n chown -R "$USER": "$LABELS" 2>/dev/null || true
   if [ -f "$CONFIG.collect_backup" ]; then
     mv "$CONFIG.collect_backup" "$CONFIG"
-    echo "Restored $CONFIG (self_healing.dry_run back to its previous value)."
+    echo "Restored $CONFIG (self_healing.dry_run and the captive portal back to their previous values)."
   fi
 }
 trap restore_dry_run EXIT
@@ -43,10 +43,13 @@ trap restore_dry_run EXIT
 echo "== 1/4  Turn enforcement into dry-run for the collection =="
 cp "$CONFIG" "$CONFIG.collect_backup"
 sed -i 's/^\(    dry_run:\) false/\1 true/' "$CONFIG"
-grep -n "dry_run" "$CONFIG"
+# The collector's hosts do not sign in: turn the captive portal off too.
+sed -i 's/^\(    enabled:\) true\(   # captive-portal-switch\)/\1 false\2/' "$CONFIG"
+grep -n "dry_run\|captive-portal-switch" "$CONFIG"
 echo
 echo ">>> Restart the controller now (Ctrl+C it in its tab and start it again),"
-echo ">>> then check its log shows 'dry_run=true' in the [ZT-CONFIG] line."
+echo ">>> then check its log shows 'dry_run=true' in the [ZT-CONFIG] line"
+echo ">>> and '[PORTAL] captive portal disabled'."
 read -r -p ">>> Press Enter when the controller is running again... " _
 
 if ! (exec 3<>/dev/tcp/127.0.0.1/6633) 2>/dev/null; then
