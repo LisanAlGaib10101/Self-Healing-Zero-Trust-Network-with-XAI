@@ -98,6 +98,43 @@ security:
     #                    port-rotating floods/scans cannot get around it)
     block_scope: "src_host"
 
+  # Captive portal: identity for the zero trust claim. A host has no network
+  # access until a user signs in from it at http://<portal_ip>:<portal_port>/portal
+  # (served by the backend). The controller only forwards traffic between hosts
+  # that hold a valid session. See docs/captive_portal.md.
+  # Turn it off for one controller run with CAPTIVE_PORTAL=off in the environment.
+  captive_portal:
+    enabled: true   # captive-portal-switch (tools/collect_and_train.sh turns this off while collecting)
+    # The backend is reached by the Mininet hosts through a root-namespace node
+    # on the switch with this address (sdn/topology/basic_topology.py adds it).
+    portal_ip: "10.0.0.254"
+    portal_port: 8000
+    host_subnet: "10.0.0.0/24"
+    # Where the controller polls the session list (backend on the same machine)
+    backend_url: "http://127.0.0.1:8000"
+    # A session lasts this long; then the host must sign in again.
+    session_ttl_seconds: 300
+    sync_interval_seconds: 2
+    # A self-healing block also ends the host's session, so once the DROP rule
+    # expires (self_healing.hard_timeout_seconds) the host must sign in again.
+    revoke_on_block: true
+    # Step-up re-authentication: a host whose risk stays between the monitor and
+    # block thresholds for after_cycles consecutive polls loses its session and
+    # must sign in again, instead of being blocked. Not asked again within
+    # grace_seconds of a sign-in.
+    reauth:
+      enabled: true
+      after_cycles: 2
+      grace_seconds: 30
+    # Lab accounts. Passwords are stored as PBKDF2 hashes; make new ones with
+    #   python -m security.zero_trust.captive_portal user:password
+    # Demo logins: alice / alice123, bob / bob123
+    users:
+      - username: "alice"
+        password_hash: "pbkdf2_sha256$200000$8fef7ad7e83856f4b2f39a2de53a7879$4450983ef6a2083ef979a2b30c0f80b432a6643e8e0fe3d228f5fa59cbac51a2"
+      - username: "bob"
+        password_hash: "pbkdf2_sha256$200000$e9bc1d28d84f379578530393b1c2beee$98936d6c72e5350cfca242f5d4f5f8522e664565e286dcee908187e5a5cf4ca1"
+
 # Fallback for the dashboard map, used only while no controller is reporting.
 # With the controller running, the map shows the hosts on the live switch.
 topology:

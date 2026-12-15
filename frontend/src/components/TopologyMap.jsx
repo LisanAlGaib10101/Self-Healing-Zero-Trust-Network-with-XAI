@@ -2,7 +2,7 @@ import React, { useState, useEffect, useMemo } from 'react';
 import ReactFlow, { Background, Controls, MarkerType, Panel, useNodesState, useEdgesState } from 'reactflow';
 import 'reactflow/dist/style.css';
 
-export default function TopologyMap({ mitigations, lifecycles = {}, now: nowProp }) {
+export default function TopologyMap({ mitigations, lifecycles = {}, now: nowProp, portal = null }) {
   const [topologyConfig, setTopologyConfig] = useState(null);
 
   // Poll the topology so the map follows Mininet: the controller reports the
@@ -43,6 +43,20 @@ export default function TopologyMap({ mitigations, lifecycles = {}, now: nowProp
     [blockedKey]
   );
 
+  // ip -> user for hosts signed in at the captive portal ('' key keeps the memo stable)
+  const portalOn = !!(portal && portal.enabled);
+  const sessionsKey = portalOn
+    ? (portal.sessions || []).map(s => `${s.ip}=${s.user}`).sort().join(',')
+    : '';
+  const usersByIp = useMemo(() => {
+    const m = {};
+    sessionsKey.split(',').filter(Boolean).forEach(pair => {
+      const [ip, user] = pair.split('=');
+      m[ip] = user;
+    });
+    return m;
+  }, [sessionsKey]);
+
   const { nodes, edges } = useMemo(() => {
     if (!topologyConfig || !topologyConfig.hosts) {
       return { nodes: [], edges: [] };
@@ -54,7 +68,9 @@ export default function TopologyMap({ mitigations, lifecycles = {}, now: nowProp
       return { nodes: [], edges: [] };
     }
 
-    const hosts = [...topologyConfig.hosts];
+    // The captive-portal node (root namespace, 10.0.0.254) is drawn apart from the hosts.
+    const portalHost = topologyConfig.hosts.find(h => h.role === 'portal');
+    const hosts = topologyConfig.hosts.filter(h => h.role !== 'portal');
     if (!isLive) {
       // Config fallback only: also show any host the controller has reported
       // on that config.yaml does not list. In live mode the switch's own port
@@ -79,6 +95,7 @@ export default function TopologyMap({ mitigations, lifecycles = {}, now: nowProp
       position: { x: 250, y: 150 },
       data: { label: `OVS (${switchId})` },
       targetPosition: 'bottom',
+      sourcePosition: 'top',
       style: { background: '#1e293b', color: '#fff', border: '1px solid #3b82f6', borderRadius: '8px', padding: '10px' }
     });
 
@@ -92,7 +109,9 @@ export default function TopologyMap({ mitigations, lifecycles = {}, now: nowProp
         : activeBlockedIps.has(host.ip) ? 'BLOCKED' : (lifecycles[host.ip] || 'TRUSTED');
       const isBlocked = state === 'BLOCKED';
       const isRecovery = state === 'RECOVERY_MONITORING';
-      const idle = state === 'UNKNOWN';
+      // With the captive portal on, a host without a session has no access.
+      const signedOut = portalOn && host.ip && !usersByIp[host.ip];
+      const idle = state === 'UNKNOWN' || signedOut;
       
       // Hosts spread evenly in a row below the switch.
       const spacing = 180;
@@ -116,11 +135,16 @@ export default function TopologyMap({ mitigations, lifecycles = {}, now: nowProp
       } else if (state === 'RECOVERED') {
         border = '1px solid #10b981';
       }
+      let userLabel = '';
+      if (portalOn && host.ip) {
+        userLabel = usersByIp[host.ip] ? `\n👤 ${usersByIp[host.ip]}` : '\n[NOT SIGNED IN]';
+        if (signedOut && !isBlocked) border = '1px dashed #64748b';
+      }
 
       generatedNodes.push({
         id: host.id,
         position: { x: xPos, y: yPos },
-        data: { label: `Host ${host.id.replace(/^.*h/, '')}\n(${host.ip || 'no traffic yet'})${statusLabel}` },
+        data: { label: `Host ${host.id.replace(/^.*h/, '')}\n(${host.ip || 'no traffic yet'})${statusLabel}${userLabel}` },
         sourcePosition: 'top',
         targetPosition: 'bottom',
         style: { background: bg, color: '#fff', border, borderRadius: '4px', whiteSpace: 'pre-line' }
@@ -140,8 +164,25 @@ export default function TopologyMap({ mitigations, lifecycles = {}, now: nowProp
       });
     });
 
+    if (portalHost) {
+      generatedNodes.push({
+        id: 'portal',
+        position: { x: 250, y: 20 },
+        data: { label: `Sign-in portal\n(${portalHost.ip})` },
+        targetPosition: 'bottom',
+        style: { background: '#1e1b4b', color: '#c7d2fe', border: '1px solid #6366f1', borderRadius: '8px', whiteSpace: 'pre-line' }
+      });
+      generatedEdges.push({
+        id: `e-portal-${switchId}`,
+        source: switchId,
+        target: 'portal',
+        type: 'straight',
+        style: { stroke: '#6366f1', strokeWidth: 1.5, strokeDasharray: '4 3' },
+      });
+    }
+
     return { nodes: generatedNodes, edges: generatedEdges };
-  }, [topologyConfig, activeBlockedIps, lifecycles, mitigations]);
+  }, [topologyConfig, activeBlockedIps, lifecycles, mitigations, portalOn, usersByIp]);
 
   // React Flow hides a node until it has measured its size, and it measures
   // again only when the size changes. Passing freshly built node objects on
@@ -172,8 +213,9 @@ export default function TopologyMap({ mitigations, lifecycles = {}, now: nowProp
       </div>
     );
   }
+  const hostCount = topologyConfig.hosts.filter(h => h.role !== 'portal').length;
   const sourceNote = topologyConfig.source === 'live'
-    ? `Live from switch · ${topologyConfig.hosts.length} host${topologyConfig.hosts.length === 1 ? '' : 's'}`
+    ? `Live from switch · ${hostCount} host${hostCount === 1 ? '' : 's'}`
     : 'From config.yaml (controller not reporting)';
 
   return (

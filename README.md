@@ -204,6 +204,17 @@ When finished, stop the controller (Ctrl+C) and Mininet (`exit`), then clean up 
 sudo mn -c
 ```
 
+### Captive portal (sign-in before access)
+The controller now starts from zero trust: a host can reach only the sign-in
+portal (10.0.0.254, added by `basic_topology.py`) until a user signs in. Sessions
+expire, a self-healing block ends the session, and a host whose risk stays in
+the MONITOR band must sign in again. Demo logins: `alice / alice123`, `bob / bob123`.
+```
+mininet> h1 curl -s -d username=alice -d password=alice123 http://10.0.0.254:8000/portal/login
+```
+See [docs/captive_portal.md](docs/captive_portal.md). Turn it off for one run with
+`CAPTIVE_PORTAL=off` on the controller (and `--no-portal` on the topology).
+
 ### Troubleshooting
 - **No connection between switch and controller:** Ensure the controller is listening on `127.0.0.1:6633` and `basic_topology.py` sets the controller correctly.
 - **Mininet fails to start:** Ensure you have root privileges (`sudo`) and run `sudo mn -c` to clear stale resources.

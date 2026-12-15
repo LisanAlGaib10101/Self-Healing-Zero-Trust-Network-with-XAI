@@ -4,6 +4,7 @@ Main os-ken (Ryu) SDN controller application for Self-Healing Zero-Trust Network
 
 import logging
 import sys
+import time
 from pathlib import Path
 
 # Setup simple logging before importing project modules
@@ -35,6 +36,10 @@ from sdn.controller.flow_manager import FlowManager
 from sdn.controller.stats_monitor import StatsMonitor
 from sdn.controller.topology_tracker import TopologyTracker
 from sdn.controller.demo_mode import DemoConfig, DemoConfigError, DemoIsolation, load_demo_config
+from security.zero_trust.captive_portal import (
+    PortalGate, ReauthPolicy, PortalSettings, load_portal_settings,
+    FORWARD_COOKIE, PORTAL_DROP_COOKIE, COOKIE_MASK,
+)
 from os_ken.lib import hub
 
 
@@ -79,6 +84,9 @@ class ZeroTrustController(app_manager.OSKenApp):
         )
         self.logger.info(f"SDN Controller initialized. Stats interval: {self.stats_interval}s")
 
+        # Captive portal (identity): hosts get no access until they sign in.
+        self._init_portal()
+
         # Demo mode (opt-in, lab only, config/demo_mode.yaml). Disabled unless explicitly enabled;
         # any configuration error leaves it disabled.
         try:
@@ -114,9 +122,122 @@ class ZeroTrustController(app_manager.OSKenApp):
             sm.event_dispatcher = EventDispatcher()
         sm.event_dispatcher.dispatch(event_type, data)
 
+    # ---- captive portal --------------------------------------------------
+    PORTAL_DROP_PRIORITY = 2
+    PORTAL_DROP_SECONDS = 5
+
+    def _init_portal(self):
+        # Also honours CAPTIVE_PORTAL=off|on from the environment.
+        settings = load_portal_settings(self.config) if self.config else PortalSettings()
+        self.portal = PortalGate(settings)
+        self._portal_drop_log = {}
+        zt = self.config.get('security', {}).get('zero_trust', {}).get('thresholds', {})
+        self.reauth_policy = ReauthPolicy(settings, zt.get('monitor', 40), zt.get('block', 70))
+        self.stats_monitor.portal_gate = self.portal
+        self.stats_monitor.reauth_policy = self.reauth_policy
+        if not settings.enabled:
+            self.logger.info("[PORTAL] captive portal disabled: every host is forwarded without sign-in")
+            return
+        self.logger.warning(
+            f"[PORTAL] captive portal ENABLED: hosts can only reach {settings.portal_ip}:{settings.portal_port} "
+            f"until they sign in at http://{settings.portal_ip}:{settings.portal_port}/portal | "
+            f"session {settings.session_ttl_seconds:.0f}s | revoke_on_block={settings.revoke_on_block} | "
+            f"step-up re-auth={'on' if settings.reauth_enabled else 'off'} "
+            f"(after {settings.reauth_after_cycles} MONITOR polls, grace {settings.reauth_grace_seconds:.0f}s)")
+        hub.spawn(self._portal_sync_loop)
+
+    def _portal_sync_loop(self):
+        import requests
+        url = f"{self.portal.settings.backend_url}/api/internal/portal/sessions"
+        warned = False
+        while True:
+            hub.sleep(self.portal.settings.sync_interval_seconds)
+            try:
+                resp = requests.get(url, timeout=2.0)
+                resp.raise_for_status()
+                added, removed = self.portal.sync(resp.json().get("sessions", []))
+                if warned:
+                    self.logger.info("[PORTAL] backend reachable again; session sync resumed")
+                warned = False
+            except Exception as e:
+                if not warned:
+                    self.logger.warning(f"[PORTAL] cannot read sessions from {url} ({e}); "
+                                        "no new sign-ins until the backend is reachable")
+                    warned = True
+                added, removed = set(), self.portal.expire_local()
+            try:
+                self._apply_portal_changes(added, removed)
+            except Exception as e:
+                self.logger.error(f"[PORTAL] applying session changes failed: {e}")
+
+    def _apply_portal_changes(self, added, removed):
+        for ip in sorted(added):
+            s = self.portal.session_for(ip) or {}
+            self.logger.info(f"[PORTAL] {ip} signed in as {s.get('user')}: access granted")
+            self._remove_host_flows(ip, PORTAL_DROP_COOKIE)
+            self.reauth_policy.reset(ip)
+        for ip, reason in sorted(removed.items()):
+            self.logger.info(f"[PORTAL] {ip}: {reason}; access closed until it signs in again")
+            self._remove_host_flows(ip, FORWARD_COOKIE)
+        if added or removed:
+            self._publish_topology()
+
+    def _remove_host_flows(self, ip, cookie):
+        """Delete the flows with this cookie that have ip as source or destination
+        (on every switch). The self-healing DROP rules (cookie 0) are kept."""
+        for dp in list(self.stats_monitor.datapaths.values()):
+            parser = dp.ofproto_parser
+            fm = FlowManager(dp)
+            for field in ('ipv4_src', 'ipv4_dst'):
+                fm.remove_flow(parser.OFPMatch(eth_type=0x0800, **{field: ip}), cookie=cookie, cookie_mask=COOKIE_MASK)
+
+    def portal_revoke(self, ip, cause, reason, risk=None):
+        """End a host's session now (self-healing block or step-up re-auth)."""
+        if not self.portal.enabled:
+            return False
+        s = self.portal.revoke(ip)
+        if s is None:
+            return False
+        self.reauth_policy.reset(ip)
+        self.logger.warning(f"[PORTAL] {ip} ({s.get('user')}) session revoked [{cause}]: {reason}")
+        self._remove_host_flows(ip, FORWARD_COOKIE)
+        self._demo_publish("PORTAL_REVOKE", {
+            "ip": ip, "session_id": s.get("session_id"), "user": s.get("user"),
+            "cause": cause, "reason": reason, "risk": risk,
+        })
+        self._publish_topology()
+        return True
+
+    def _portal_block_packet(self, datapath, in_port, ip_pkt):
+        """Drop a packet of a host without a session, with a short drop rule so
+        the controller is not asked about every packet."""
+        parser = datapath.ofproto_parser
+        match = parser.OFPMatch(eth_type=0x0800, ipv4_src=ip_pkt.src, ipv4_dst=ip_pkt.dst)
+        FlowManager(datapath).add_flow(priority=self.PORTAL_DROP_PRIORITY, match=match, actions=[],
+                                       hard_timeout=self.PORTAL_DROP_SECONDS, cookie=PORTAL_DROP_COOKIE)
+        who = ip_pkt.src if not self.portal.is_authorized(ip_pkt.src) else ip_pkt.dst
+        now = time.time()
+        last = self._portal_drop_log.get(who, 0)
+        if now - last >= 10:
+            self._portal_drop_log[who] = now
+            self.logger.info(f"[PORTAL] dropped {ip_pkt.src}->{ip_pkt.dst}: {who} has not signed in "
+                             f"(sign in at http://{self.portal.settings.portal_ip}:{self.portal.settings.portal_port}/portal)")
+
     # ---- live topology ---------------------------------------------------
     def _publish_topology(self):
         snap = self.topology.snapshot()
+        portal = getattr(self, 'portal', None)
+        if portal is not None:
+            snap["portal_enabled"] = portal.enabled
+            for h in snap.get("hosts", []):
+                if portal.enabled and portal.is_portal(h.get("ip")):
+                    h["role"] = "portal"
+                    h["id"] = "portal"
+                elif portal.enabled:
+                    s = portal.session_for(h.get("ip"))
+                    h["user"] = s.get("user") if s else None
+                    h["signed_in"] = s is not None
+                    h["session_expires_at"] = s.get("expires_at") if s else None
         self._demo_publish("TOPOLOGY", snap)
 
     def _topology_heartbeat(self):
@@ -232,6 +353,13 @@ class ZeroTrustController(app_manager.OSKenApp):
             self.logger.info(f"[FLOW] Learned MAC {src} on port {in_port}")
             self.mac_to_port[dpid][src] = in_port
 
+        # Captive portal: IPv4 is forwarded only between signed-in hosts, and
+        # to/from the portal itself. ARP is not gated (a host needs it to reach
+        # the portal).
+        if ip_seen is not None and self.portal.enabled and not self.portal.allow(ip_seen.src, ip_seen.dst):
+            self._portal_block_packet(datapath, in_port, ip_seen)
+            return
+
         if dst in self.mac_to_port[dpid]:
             out_port = self.mac_to_port[dpid][dst]
         else:
@@ -276,11 +404,16 @@ class ZeroTrustController(app_manager.OSKenApp):
             # verify if we have a valid buffer_id, if yes avoid to send both
             # flow_mod & packet_out
             self.logger.info(f"[FLOW] Installing forwarding flow for {match_kwargs}")
+            # IPv4 forwarding flows carry a cookie so the captive portal can
+            # remove exactly these when a session ends.
+            cookie = FORWARD_COOKIE if ip_pkt else None
             if msg.buffer_id != ofproto.OFP_NO_BUFFER:
-                flow_mgr.add_flow(priority=1, match=match, actions=actions, buffer_id=msg.buffer_id, idle_timeout=self.idle_timeout)
+                flow_mgr.add_flow(priority=1, match=match, actions=actions, buffer_id=msg.buffer_id,
+                                  idle_timeout=self.idle_timeout, cookie=cookie)
                 return
             else:
-                flow_mgr.add_flow(priority=1, match=match, actions=actions, idle_timeout=self.idle_timeout)
+                flow_mgr.add_flow(priority=1, match=match, actions=actions, idle_timeout=self.idle_timeout,
+                                  cookie=cookie)
 
         data = None
         if msg.buffer_id == ofproto.OFP_NO_BUFFER:

@@ -80,7 +80,7 @@ async def ingest_event(event: schemas.IngestEvent, request: Request, db: Session
             db.refresh(db_obj)
             decision_payload = schemas.SecurityEventOut.from_orm(db_obj).dict()
             # Additive optional lifecycle fields: SSE only (no SQLite schema change)
-            for key in ("lifecycle_state", "previous_lifecycle_state", "clean_streak", "block_confirmation"):
+            for key in ("lifecycle_state", "previous_lifecycle_state", "clean_streak", "block_confirmation", "user"):
                 if data.get(key) is not None or key in data:
                     decision_payload[key] = data.get(key)
             await sse_manager.broadcast("decision", decision_payload)
@@ -131,6 +131,12 @@ async def ingest_event(event: schemas.IngestEvent, request: Request, db: Session
             _live_topology["data"] = dict(event.data)
             _live_topology["received_at"] = time.time()
             await sse_manager.broadcast("topology", get_topology())
+
+        elif event.type == "PORTAL_REVOKE":
+            # The controller ended a host's session (self-healing block or
+            # step-up re-authentication); the host must sign in again.
+            from backend.api.portal_routes import handle_revoke_event
+            await handle_revoke_event(event.data)
 
         elif event.type == "LIFECYCLE":
             # Lifecycle events are ephemeral/continuous, so we just broadcast them directly

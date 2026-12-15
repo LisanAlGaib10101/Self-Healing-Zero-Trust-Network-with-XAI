@@ -9,6 +9,7 @@ import TopologyMap from './components/TopologyMap';
 import TrafficTable from './components/TrafficTable';
 import ShapPanel from './components/ShapPanel';
 import MitigationPanel from './components/MitigationPanel';
+import PortalPanel from './components/PortalPanel';
 import './App.css';
 
 const MAX_ITEMS = 50;
@@ -63,6 +64,19 @@ function App() {
   // Whole-database counters from /api/stats. The flow/event lists above only
   // hold the newest 50 records, so their lengths are not real totals.
   const [stats, setStats] = useState(null);
+  // Captive portal sessions and events (/api/portal/sessions)
+  const [portal, setPortal] = useState(null);
+
+  useEffect(() => {
+    const load = () => fetch('http://127.0.0.1:8000/api/portal/sessions')
+      .then(r => r.json())
+      .then(setPortal)
+      .catch(() => {});
+    load();
+    const timer = setInterval(load, 2000);
+    window.addEventListener('portal-event', load);
+    return () => { clearInterval(timer); window.removeEventListener('portal-event', load); };
+  }, []);
 
   useEffect(() => {
     const load = () => fetch('http://127.0.0.1:8000/api/stats')
@@ -131,6 +145,11 @@ function App() {
     evtSource.addEventListener("demo", (e) => {
       const data = JSON.parse(e.data);
       setDemoEvents(prev => mergeEvents(prev, [data]));
+    });
+
+    evtSource.addEventListener("portal", () => {
+      // Sign-in, expiry or revocation: refresh the session list now.
+      window.dispatchEvent(new Event('portal-event'));
     });
 
     evtSource.addEventListener("lifecycle", (e) => {
@@ -274,8 +293,14 @@ function App() {
           <section className="card map-card">
             <h2>Network Topology</h2>
             <div className="map-container">
-              <TopologyMap mitigations={mitigations} lifecycles={lifecycles} now={now} />
+              <TopologyMap mitigations={mitigations} lifecycles={lifecycles} now={now} portal={portal} />
             </div>
+          </section>
+
+          {/* Captive portal */}
+          <section className="card portal-card">
+            <h2>Identity &amp; Sessions</h2>
+            <PortalPanel portal={portal} now={now} />
           </section>
 
           {/* Risk Chart */}

@@ -23,6 +23,8 @@ from collections import namedtuple
 from typing import Dict, Optional, Tuple
 
 from os_ken.lib import hub
+
+from security.zero_trust.captive_portal import PORTAL_DROP_COOKIE
 from os_ken.controller import ofp_event
 from os_ken.controller.handler import MAIN_DISPATCHER, DEAD_DISPATCHER, set_ev_cls
 
@@ -70,6 +72,11 @@ class StatsMonitor:
         # Demo mode only: cookie of the demo DROP flow, set by the controller when
         # demo mode is enabled. None (default) => this check never fires.
         self.demo_rule_cookie = None
+
+        # Captive portal (set by the controller; None = no portal). The gate
+        # says who is signed in; the policy decides step-up re-authentication.
+        self.portal_gate = None
+        self.reauth_policy = None
 
         # Delta tracking: _FlowKey -> _PrevStats
         self._prev_stats: Dict[_FlowKey, _PrevStats] = {}
@@ -227,6 +234,21 @@ class StatsMonitor:
             return None
         return self._pending_reply_parts.pop(key)
 
+    def _portal_revoke(self, ip, cause, reason, risk=None):
+        """Ask the controller to end the host's captive-portal session."""
+        if not ip or self.portal_gate is None or not self.portal_gate.enabled:
+            return False
+        if cause == "BLOCK" and not self.portal_gate.settings.revoke_on_block:
+            return False
+        fn = getattr(self.app, 'portal_revoke', None)
+        if not callable(fn):
+            return False
+        try:
+            return bool(fn(ip, cause, reason, risk))
+        except Exception as e:
+            logger.error(f"[PORTAL] revoke {ip} failed: {e}")
+            return False
+
     # ------------------------------------------------------------------
     # Main handler
     # ------------------------------------------------------------------
@@ -258,6 +280,11 @@ class StatsMonitor:
             # Demo-mode isolation rule: not an AI-pipeline flow and not AI enforcement.
             # Never scored, never fed to the trust lifecycle.
             if self.demo_rule_cookie is not None and getattr(stat, 'cookie', None) == self.demo_rule_cookie:
+                continue
+
+            # Captive-portal drop rules (traffic of hosts that have not signed in):
+            # enforcement, not host traffic. Never scored.
+            if getattr(stat, 'cookie', None) == PORTAL_DROP_COOKIE:
                 continue
 
             # Check for self-healing drop rules (enforcement)
@@ -382,6 +409,14 @@ class StatsMonitor:
                 )
                 continue
 
+            gate = self.portal_gate
+            if gate is not None and gate.enabled and (gate.is_portal(record.ipv4_src) or gate.is_portal(record.ipv4_dst)):
+                logger.debug(
+                    f"[PIPELINE] DECISION skipped: {record.ipv4_src}->{record.ipv4_dst} is captive-portal "
+                    f"sign-in traffic (FLOW event only)"
+                )
+                continue
+
             if record.ip_proto not in (6, 17):
                 logger.info(
                     f"[PIPELINE] DECISION skipped: {record.ipv4_src}->{record.ipv4_dst} "
@@ -404,6 +439,7 @@ class StatsMonitor:
                     self.healing_engine = SelfHealingEngine()
 
                 gated_records = [item[0] for item in gated_items]
+                cycle_max_risk = {}
                 if hasattr(self.risk_engine, 'evaluate_flows_batch'):
                     decisions = self.risk_engine.evaluate_flows_batch(
                         gated_records,
@@ -425,7 +461,16 @@ class StatsMonitor:
                     else:
                         snapshot, lc_changed = ({}, False)
 
-                    self.event_dispatcher.dispatch("DECISION", decision.to_dict())
+                    decision_dict = decision.to_dict()
+                    gate = self.portal_gate
+                    if gate is not None and gate.enabled:
+                        # Identity behind the score (SSE only; not stored in SQLite)
+                        decision_dict["user"] = gate.user_for(record.ipv4_src)
+                    if record.ipv4_src:
+                        prev = cycle_max_risk.get(record.ipv4_src)
+                        if prev is None or decision.final_risk_score > prev:
+                            cycle_max_risk[record.ipv4_src] = decision.final_risk_score
+                    self.event_dispatcher.dispatch("DECISION", decision_dict)
                     logger.info(
                         f"[PIPELINE] DECISION created+dispatched: {record.ipv4_src}->{record.ipv4_dst} "
                         f"proto={record.ip_proto} risk={decision.final_risk_score:.1f} "
@@ -466,6 +511,13 @@ class StatsMonitor:
                             if mitigation.status != "IGNORED_DUPLICATE":
                                 self.event_dispatcher.dispatch("MITIGATION", mitigation_dict)
 
+                            if mitigation.status == "APPLIED":
+                                self._portal_revoke(
+                                    mitigation.ipv4_src, "BLOCK",
+                                    f"Blocked by self-healing (risk {decision.final_risk_score:.1f}); "
+                                    f"sign in again after the {mitigation.hard_timeout}s block ends",
+                                    decision.final_risk_score)
+
                             m_snap, m_changed = self.risk_engine.record_mitigation(
                                 mitigation.eth_src, mitigation.ipv4_src, mitigation.status,
                                 mitigation.hard_timeout, mitigation.timestamp
@@ -475,6 +527,16 @@ class StatsMonitor:
 
                     if (idx + 1) % self.yield_every == 0:
                         hub.sleep(0)
+
+                # Step-up re-authentication: suspicious (MONITOR-band) hosts must
+                # sign in again instead of being blocked.
+                policy = self.reauth_policy
+                if policy is not None and self.portal_gate is not None:
+                    for ip, risk, streak in policy.observe_cycle(cycle_max_risk, self.portal_gate):
+                        self._portal_revoke(
+                            ip, "STEP_UP",
+                            f"Risk {risk:.1f} stayed in the MONITOR band for {streak} polls; "
+                            f"re-authentication required", risk)
 
             except Exception as e:
                 logger.error(f"[STATS] Pipeline execution failed: {e}")

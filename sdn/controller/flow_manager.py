@@ -18,22 +18,28 @@ class FlowManager:
         self.ofproto = datapath.ofproto
         self.parser = datapath.ofproto_parser
 
-    def add_flow(self, priority, match, actions, buffer_id=None, idle_timeout=0, hard_timeout=0):
+    def add_flow(self, priority, match, actions, buffer_id=None, idle_timeout=0, hard_timeout=0, cookie=None):
         """
         Installs a forwarding flow on the switch.
+
+        ``cookie`` is only passed to OFPFlowMod when given, so existing callers
+        produce exactly the same message as before.
         """
         inst = [self.parser.OFPInstructionActions(self.ofproto.OFPIT_APPLY_ACTIONS,
                                                   actions)]
+        extra = {}
+        if cookie is not None:
+            extra['cookie'] = cookie
         if buffer_id is not None:
             mod = self.parser.OFPFlowMod(datapath=self.datapath, buffer_id=buffer_id,
                                          priority=priority, match=match,
                                          instructions=inst, idle_timeout=idle_timeout,
-                                         hard_timeout=hard_timeout)
+                                         hard_timeout=hard_timeout, **extra)
         else:
             mod = self.parser.OFPFlowMod(datapath=self.datapath, priority=priority,
                                          match=match, instructions=inst,
                                          idle_timeout=idle_timeout,
-                                         hard_timeout=hard_timeout)
+                                         hard_timeout=hard_timeout, **extra)
         self.datapath.send_msg(mod)
         logger.debug(f"[FLOW] Installing forwarding flow on dpid={self.datapath.id} priority={priority}")
 
@@ -70,16 +76,23 @@ class FlowManager:
         self.datapath.send_msg(req)
         return req
 
-    def remove_flow(self, match):
+    def remove_flow(self, match, cookie=None, cookie_mask=None):
         """
-        Removes flows matching the specified conditions.
+        Removes flows matching the specified conditions. With ``cookie`` and
+        ``cookie_mask`` only flows carrying that cookie are removed (so, for
+        example, the self-healing DROP rules, cookie 0, are left alone).
         """
+        extra = {}
+        if cookie is not None:
+            extra['cookie'] = cookie
+            extra['cookie_mask'] = cookie_mask if cookie_mask is not None else 0xFFFFFFFFFFFFFFFF
         mod = self.parser.OFPFlowMod(
             datapath=self.datapath,
             command=self.ofproto.OFPFC_DELETE,
             out_port=self.ofproto.OFPP_ANY,
             out_group=self.ofproto.OFPG_ANY,
-            match=match
+            match=match,
+            **extra
         )
         self.datapath.send_msg(mod)
         logger.debug(f"[FLOW] Removing flow on dpid={self.datapath.id}")
